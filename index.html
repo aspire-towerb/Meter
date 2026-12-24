@@ -1,0 +1,2338 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ระบบแจ้งเปิด-ปิด มิเตอร์น้ำ / มิเตอร์ไฟ (Google Sheets)</title>
+
+  <!-- ฟอนต์ภาษาไทย Prompt -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Prompt', 'ui-sans-serif', 'system-ui', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- React 18 & Babel Standalone สำหรับอัปโหลดขึ้น GitHub Pages ได้ทันที -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body {
+      font-family: 'Prompt', ui-sans-serif, system-ui, sans-serif;
+      background-color: #f0f7ff;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    // =========================================================================
+    // 1. ตั้งค่าลิงก์ GOOGLE APPS SCRIPT (วาง Web App URL ที่นี่)
+    // =========================================================================
+    // วิธีนำลิงก์มาใส่:
+    // 1) สร้าง Google Sheets ใหม่ -> เมนู ส่วนขยาย (Extensions) -> Apps Script
+    // 2) เข้าหน้าแอดมิน (รหัส admin62) -> กดปุ่ม "ตั้งค่า Google Sheets" -> คัดลอกโค้ด Code.gs ไปวาง
+    // 3) กด ทำให้ใช้งานได้ (Deploy) -> การทำให้ใช้งานได้รายการใหม่ -> เว็บแอป (Web app)
+    //    - ดำเนินการในฐานะ: ฉัน (Me)
+    //    - ผู้ที่มีสิทธิ์เข้าถึง: ทุกคน (Anyone)
+    // 4) นำ URL ที่ลงท้ายด้วย /exec มาวางในเครื่องหมายคำพูดด้านล่างนี้ แล้วอัปโหลดขึ้น GitHub
+    const GOOGLE_SCRIPT_URL = "";
+
+    // รหัสผ่านสำหรับเข้าสู่ระบบนิติบุคคล / ช่าง
+    const ADMIN_PASSWORD = "admin62";
+
+    // ความถี่ในการซิงค์ข้อมูลอัตโนมัติในหน้าหลังบ้าน (มิลลิวินาที: 10000 = ทุก 10 วินาที)
+    const AUTO_SYNC_INTERVAL_MS = 10000;
+
+    const isSheetConfigured =
+      typeof GOOGLE_SCRIPT_URL === "string" &&
+      GOOGLE_SCRIPT_URL.trim().startsWith("https://script.google.com/");
+
+    // =========================================================================
+    // 2. โค้ด GOOGLE APPS SCRIPT (Code.gs) สำหรับกดคัดลอกไปวางใน Google Sheets
+    // =========================================================================
+    const GOOGLE_APPS_SCRIPT_CODE = [
+      "// =====================================================================",
+      "// โค้ดหลังบ้าน Google Apps Script (วางใน Extensions > Apps Script)",
+      "// รองรับ: บันทึกคำขอลูกบ้าน, ช่างอัปเดตสถานะพร้อมกันหลายเครื่อง, ตั้งค่า Telegram",
+      "// =====================================================================",
+      "",
+      "const SHEET_REQUESTS = 'Requests';",
+      "const SHEET_SETTINGS = 'Settings';",
+      "",
+      "const REQUEST_HEADERS = [",
+      "  'id', 'house', 'subNo', 'waterRequest', 'electricRequest', 'phone',",
+      "  'timestamp', 'timestampMs',",
+      "  'waterActionStatus', 'waterUpdatedAt', 'waterTechName',",
+      "  'electricActionStatus', 'electricUpdatedAt', 'electricTechName'",
+      "];",
+      "",
+      "function getOrCreateSheets() {",
+      "  const ss = SpreadsheetApp.getActiveSpreadsheet();",
+      "  let reqSheet = ss.getSheetByName(SHEET_REQUESTS);",
+      "  if (!reqSheet) {",
+      "    reqSheet = ss.insertSheet(SHEET_REQUESTS);",
+      "    reqSheet.appendRow(REQUEST_HEADERS);",
+      "    reqSheet.getRange(1, 1, 1, REQUEST_HEADERS.length).setFontWeight('bold');",
+      "    reqSheet.setFrozenRows(1);",
+      "  }",
+      "  let setSheet = ss.getSheetByName(SHEET_SETTINGS);",
+      "  if (!setSheet) {",
+      "    setSheet = ss.insertSheet(SHEET_SETTINGS);",
+      "    setSheet.appendRow(['key', 'value']);",
+      "    setSheet.getRange(1, 1, 1, 2).setFontWeight('bold');",
+      "  }",
+      "  return { reqSheet, setSheet };",
+      "}",
+      "",
+      "function jsonResponse(obj) {",
+      "  return ContentService.createTextOutput(JSON.stringify(obj))",
+      "    .setMimeType(ContentService.MimeType.JSON);",
+      "}",
+      "",
+      "function readTelegramSetting(setSheet) {",
+      "  const values = setSheet.getDataRange().getValues();",
+      "  for (let i = 1; i < values.length; i++) {",
+      "    if (values[i][0] === 'telegram' && values[i][1]) {",
+      "      try { return JSON.parse(values[i][1]); } catch (e) {}",
+      "    }",
+      "  }",
+      "  return { enabled: false, botToken: '', chatId: '', notifyOnNewRequest: true, notifyOnTechUpdate: true };",
+      "}",
+      "",
+      "function doGet(e) {",
+      "  try {",
+      "    const action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'getAll';",
+      "    const { reqSheet, setSheet } = getOrCreateSheets();",
+      "    const telegram = readTelegramSetting(setSheet);",
+      "",
+      "    if (action === 'getSettings') {",
+      "      return jsonResponse({ ok: true, telegram: telegram });",
+      "    }",
+      "",
+      "    const rows = reqSheet.getDataRange().getValues();",
+      "    const records = [];",
+      "    for (let i = 1; i < rows.length; i++) {",
+      "      const row = rows[i];",
+      "      if (!row[0]) continue;",
+      "      const rec = {};",
+      "      for (let c = 0; c < REQUEST_HEADERS.length; c++) {",
+      "        rec[REQUEST_HEADERS[c]] = row[c] !== undefined ? row[c] : '';",
+      "      }",
+      "      rec.subNo = Number(rec.subNo) || 0;",
+      "      rec.timestampMs = Number(rec.timestampMs) || 0;",
+      "      records.push(rec);",
+      "    }",
+      "    records.sort(function(a, b) { return (b.timestampMs || 0) - (a.timestampMs || 0); });",
+      "    return jsonResponse({ ok: true, records: records, telegram: telegram });",
+      "  } catch (err) {",
+      "    return jsonResponse({ ok: false, error: err.message });",
+      "  }",
+      "}",
+      "",
+      "function doPost(e) {",
+      "  const lock = LockService.getScriptLock();",
+      "  lock.waitLock(15000);",
+      "  try {",
+      "    const body = JSON.parse(e.postData.contents);",
+      "    const action = body.action;",
+      "    const { reqSheet, setSheet } = getOrCreateSheets();",
+      "",
+      "    if (action === 'submitRequest') {",
+      "      const rec = body.record;",
+      "      const rows = reqSheet.getDataRange().getValues();",
+      "      let rowIndex = -1;",
+      "      for (let i = 1; i < rows.length; i++) {",
+      "        if (String(rows[i][0]) === String(rec.id)) { rowIndex = i + 1; break; }",
+      "      }",
+      "      const rowData = REQUEST_HEADERS.map(function(k) {",
+      "        const v = rec[k] !== undefined ? rec[k] : '';",
+      "        return (k === 'house' || k === 'phone') ? \"'\" + String(v) : v;",
+      "      });",
+      "      if (rowIndex > 0) {",
+      "        reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
+      "      } else {",
+      "        reqSheet.appendRow(rowData);",
+      "      }",
+      "      return jsonResponse({ ok: true });",
+      "    }",
+      "",
+      "    if (action === 'updateTechStatus') {",
+      "      const id = body.id;",
+      "      const patch = body.patch || {};",
+      "      const rows = reqSheet.getDataRange().getValues();",
+      "      for (let i = 1; i < rows.length; i++) {",
+      "        if (String(rows[i][0]) === String(id)) {",
+      "          const rowIndex = i + 1;",
+      "          const currentRow = rows[i];",
+      "          const updatedRow = REQUEST_HEADERS.map(function(k, idx) {",
+      "            if (patch.hasOwnProperty(k)) return patch[k];",
+      "            return (k === 'house' || k === 'phone') ? \"'\" + String(currentRow[idx]) : currentRow[idx];",
+      "          });",
+      "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([updatedRow]);",
+      "          return jsonResponse({ ok: true });",
+      "        }",
+      "      }",
+      "      return jsonResponse({ ok: false, error: 'Record not found' });",
+      "    }",
+      "",
+      "    if (action === 'saveTelegram') {",
+      "      const configStr = JSON.stringify(body.config || {});",
+      "      const rows = setSheet.getDataRange().getValues();",
+      "      let rowIndex = -1;",
+      "      for (let i = 1; i < rows.length; i++) {",
+      "        if (rows[i][0] === 'telegram') { rowIndex = i + 1; break; }",
+      "      }",
+      "      if (rowIndex > 0) {",
+      "        setSheet.getRange(rowIndex, 2).setValue(configStr);",
+      "      } else {",
+      "        setSheet.appendRow(['telegram', configStr]);",
+      "      }",
+      "      return jsonResponse({ ok: true });",
+      "    }",
+      "",
+      "    return jsonResponse({ ok: false, error: 'Unknown action' });",
+      "  } catch (err) {",
+      "    return jsonResponse({ ok: false, error: err.message });",
+      "  } finally {",
+      "    lock.releaseLock();",
+      "  }",
+      "}"
+    ].join("\n");
+
+    // =========================================================================
+    // 3. ชุดไอคอน SVG ภายในไฟล์ (ไม่ต้องติดตั้งไลบรารีเพิ่ม)
+    // =========================================================================
+    const Icon = ({ size = 18, className = "", children }) => (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={className}
+      >
+        {children}
+      </svg>
+    );
+
+    const Icons = {
+      Droplet: (p) => (
+        <Icon {...p}>
+          <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+        </Icon>
+      ),
+      Droplets: (p) => (
+        <Icon {...p}>
+          <path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z" />
+          <path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97" />
+        </Icon>
+      ),
+      Zap: (p) => (
+        <Icon {...p}>
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </Icon>
+      ),
+      ZapOff: (p) => (
+        <Icon {...p}>
+          <polyline points="12.41 6.75 13 2 10.57 4.92" />
+          <polyline points="18.57 12.91 21 10 15.66 10" />
+          <polyline points="8 8 3 14 12 14 11 22 16 16" />
+          <line x1="1" y1="1" x2="23" y2="23" />
+        </Icon>
+      ),
+      Home: (p) => (
+        <Icon {...p}>
+          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          <polyline points="9 22 9 12 15 12 15 22" />
+        </Icon>
+      ),
+      AlertCircle: (p) => (
+        <Icon {...p}>
+          <circle cx="12" cy="12" r="10" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </Icon>
+      ),
+      CheckCircle2: (p) => (
+        <Icon {...p}>
+          <circle cx="12" cy="12" r="10" />
+          <path d="m9 12 2 2 4-4" />
+        </Icon>
+      ),
+      ShieldCheck: (p) => (
+        <Icon {...p}>
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </Icon>
+      ),
+      List: (p) => (
+        <Icon {...p}>
+          <line x1="8" y1="6" x2="21" y2="6" />
+          <line x1="8" y1="12" x2="21" y2="12" />
+          <line x1="8" y1="18" x2="21" y2="18" />
+          <line x1="3" y1="6" x2="3.01" y2="6" />
+          <line x1="3" y1="12" x2="3.01" y2="12" />
+          <line x1="3" y1="18" x2="3.01" y2="18" />
+        </Icon>
+      ),
+      Phone: (p) => (
+        <Icon {...p}>
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+        </Icon>
+      ),
+      Clock: (p) => (
+        <Icon {...p}>
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </Icon>
+      ),
+      ArrowLeft: (p) => (
+        <Icon {...p}>
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </Icon>
+      ),
+      Search: (p) => (
+        <Icon {...p}>
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </Icon>
+      ),
+      Lock: (p) => (
+        <Icon {...p}>
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </Icon>
+      ),
+      LogOut: (p) => (
+        <Icon {...p}>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" y1="12" x2="9" y2="12" />
+        </Icon>
+      ),
+      Globe: (p) => (
+        <Icon {...p}>
+          <circle cx="12" cy="12" r="10" />
+          <line x1="2" y1="12" x2="22" y2="12" />
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+        </Icon>
+      ),
+      Wrench: (p) => (
+        <Icon {...p}>
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+        </Icon>
+      ),
+      X: (p) => (
+        <Icon {...p}>
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </Icon>
+      ),
+      UserCheck: (p) => (
+        <Icon {...p}>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+          <circle cx="8.5" cy="7" r="4" />
+          <polyline points="17 11 19 13 23 9" />
+        </Icon>
+      ),
+      Bell: (p) => (
+        <Icon {...p}>
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </Icon>
+      ),
+      Send: (p) => (
+        <Icon {...p}>
+          <line x1="22" y1="2" x2="11" y2="13" />
+          <polygon points="22 2 15 22 11 13 2 9 22 2" />
+        </Icon>
+      ),
+      Settings: (p) => (
+        <Icon {...p}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </Icon>
+      ),
+      Download: (p) => (
+        <Icon {...p}>
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </Icon>
+      ),
+      Wifi: (p) => (
+        <Icon {...p}>
+          <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+          <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+          <line x1="12" y1="20" x2="12.01" y2="20" />
+        </Icon>
+      ),
+      FileSpreadsheet: (p) => (
+        <Icon {...p}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <path d="M8 13h2" />
+          <path d="M8 17h2" />
+          <path d="M14 13h2" />
+          <path d="M14 17h2" />
+        </Icon>
+      ),
+      Copy: (p) => (
+        <Icon {...p}>
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </Icon>
+      ),
+      Check: (p) => (
+        <Icon {...p}>
+          <polyline points="20 6 9 17 4 12" />
+        </Icon>
+      ),
+      RefreshCw: (p) => (
+        <Icon {...p}>
+          <polyline points="23 4 23 10 17 10" />
+          <polyline points="1 20 1 14 7 14" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </Icon>
+      )
+    };
+
+    // =========================================================================
+    // 4. ชุดข้อความ 2 ภาษา (TH / EN)
+    // =========================================================================
+    const TRANSLATIONS = {
+      th: {
+        appTitle: "แจ้งเปิด-ปิด มิเตอร์น้ำ / มิเตอร์ไฟ",
+        appSubtitle: "ช่วงเทศกาลวันหยุด (ป้องกันน้ำรั่วและไฟฟ้าลัดวงจร)",
+        houseLabel: "บ้านเลขที่ของคุณ",
+        houseHint: "* รองรับบ้านเลขที่ 62/1 - 62/1578 (ไม่มีบ้านเลขที่ 62/13)",
+        waterSection: "มิเตอร์น้ำ (Water Meter)",
+        electricSection: "มิเตอร์ไฟ (Electricity Meter)",
+        reqNone: "ไม่แจ้งดำเนินการ",
+        reqOff: "ขอปิดมิเตอร์",
+        reqOn: "ขอเปิดมิเตอร์",
+        subOff: "(ไม่อยู่บ้าน)",
+        subOn: "(กลับเข้าอยู่)",
+        subNone: "(ใช้งานปกติ)",
+        phoneLabel: "เบอร์โทรศัพท์ติดต่อ",
+        submitBtn: "บันทึกการแจ้งสถานะ",
+        submittingBtn: "กำลังส่งข้อมูลไป Google Sheets...",
+        sheetConnected: "เชื่อมต่อ Google Sheets ออนไลน์แล้ว",
+        sheetNotConfigured: "ยังไม่ใส่ลิงก์ Google Apps Script ในไฟล์ index.html",
+        errSheetNotReady:
+          "ไม่สามารถบันทึกได้ เนื่องจากยังไม่ได้ใส่ GOOGLE_SCRIPT_URL ในไฟล์ index.html (เข้าหน้าแอดมินรหัส admin62 เพื่อคัดลอกโค้ด Apps Script)",
+        adminLink: "สำหรับนิติบุคคล / ช่าง",
+        errHouseRange: "กรุณาระบุบ้านเลขที่ให้ถูกต้อง (ระหว่าง 62/1 ถึง 62/1578)",
+        errHouse13: "ไม่พบข้อมูลบ้านเลขที่ 62/13 ในระบบของหมู่บ้าน",
+        errNoMeterSelected: "กรุณาเลือกแจ้งอย่างน้อย 1 รายการ (มิเตอร์น้ำ หรือ มิเตอร์ไฟ)",
+        errPhone: "กรุณาระบุเบอร์โทรศัพท์สำหรับติดต่อให้ถูกต้อง (อย่างน้อย 9 หลัก)",
+        errSave: "ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาตรวจสอบลิงก์หรือสิทธิ์การเข้าถึง (Anyone)",
+        successTitle: "บันทึกข้อมูลสำเร็จ!",
+        successDesc1: "ข้อมูลถูกบันทึกลงใน Google Sheets เรียบร้อยแล้ว",
+        successDesc2: "เจ้าหน้าที่จะดำเนินการและอัปเดตเวลาให้ทราบในระบบครับ",
+        successBtn: "แจ้งรายการอื่นเพิ่มเติม",
+        loginTitle: "เข้าสู่ระบบนิติบุคคล / ช่าง",
+        loginSubtitle: "กรุณายืนยันตัวตนเพื่อจัดการและอัปเดตสถานะมิเตอร์",
+        passwordLabel: "รหัสผ่าน (Password)",
+        passwordPlaceholder: "ใส่รหัสผ่าน (เช่น admin62)",
+        loginBtn: "เข้าสู่ระบบ",
+        loginErr: "รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง",
+        backToForm: "กลับหน้าแจ้งสถานะลูกบ้าน",
+        adminTitle: "ระบบจัดการมิเตอร์น้ำ-ไฟ (Google Sheets)",
+        logoutBtn: "ออกจากระบบ",
+        statTotal: "แจ้งทั้งหมด",
+        statPending: "รอดำเนินการ",
+        statDone: "ดำเนินการแล้ว",
+        unitHouse: "หลัง",
+        listTitle: "รายการแจ้งเปิด-ปิดมิเตอร์",
+        searchPlaceholder: "ค้นหาบ้านเลขที่ (เช่น 62/5)...",
+        filterAll: "ทั้งหมด",
+        filterPending: "รอดำเนินการ",
+        filterDone: "ดำเนินการแล้ว",
+        colHouse: "บ้านเลขที่ / เบอร์โทร",
+        colRequest: "รายการที่ลูกบ้านแจ้ง",
+        colTechStatus: "สถานะช่างดำเนินการ",
+        colAction: "จัดการ",
+        updateBtn: "อัปเดตสถานะ",
+        noData: "ไม่พบข้อมูล หรือยังไม่ได้เชื่อมต่อ Google Sheets",
+        loadingData: "กำลังซิงค์ข้อมูลจาก Google Sheets...",
+        waterShort: "น้ำ",
+        electricShort: "ไฟ",
+        reqTagOff: "ขอปิด",
+        reqTagOn: "ขอเปิด",
+        statusPending: "รอดำเนินการ",
+        statusDoneOff: "ปิดแล้ว",
+        statusDoneOn: "เปิดแล้ว",
+        byTech: "โดย",
+        modalTitle: "อัปเดตสถานะการดำเนินการ (สำหรับช่าง)",
+        techNameLabel: "ชื่อช่างผู้ดำเนินการ",
+        techNamePlaceholder: "ระบุชื่อช่าง เช่น ช่างสมชาย",
+        errTechName: "กรุณาระบุชื่อช่างผู้ดำเนินการก่อนบันทึก",
+        actualStatusLabel: "ระบุผลการดำเนินการจริง:",
+        saveUpdateBtn: "บันทึกการอัปเดตพร้อมเวลาปัจจุบัน",
+        savingUpdateBtn: "กำลังบันทึกไป Google Sheets...",
+        cancelBtn: "ยกเลิก",
+        footerText: "ระบบดูแลลูกบ้านช่วงเทศกาลวันหยุด",
+        tgBtn: "ตั้งค่า Telegram",
+        tgModalTitle: "ตั้งค่าการแจ้งเตือน Telegram",
+        tgEnableLabel: "เปิดใช้งานการแจ้งเตือน Telegram",
+        tgBotTokenLabel: "Telegram Bot Token",
+        tgBotTokenPlaceholder: "เช่น 123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        tgBotTokenHint: "สร้างบอทและรับ Token ได้จาก @BotFather บน Telegram",
+        tgChatIdLabel: "Chat ID (กลุ่มหรือแชทส่วนตัว)",
+        tgChatIdPlaceholder: "เช่น -1001234567890 หรือ 987654321",
+        tgChatIdHint: "ดึง Chat ID ได้จาก @userinfobot หรือเชิญบอทเข้ากลุ่มนิติบุคคล",
+        tgEventsLabel: "เลือกเหตุการณ์ที่ต้องการแจ้งเตือน:",
+        tgNotifyNew: "แจ้งเตือนเมื่อลูกบ้านส่งคำขอเปิด-ปิดมิเตอร์ใหม่",
+        tgNotifyTech: "แจ้งเตือนเมื่อช่างอัปเดตสถานะการดำเนินการแล้ว",
+        tgTestBtn: "ทดสอบส่งข้อความ",
+        tgTestingBtn: "กำลังทดสอบ...",
+        tgSaveBtn: "บันทึกการตั้งค่า",
+        tgSavingBtn: "กำลังบันทึก...",
+        tgErrMissing: "กรุณาระบุ Bot Token และ Chat ID ให้ครบถ้วนก่อน",
+        tgTestSuccess: "ส่งข้อความทดสอบไปยัง Telegram สำเร็จ!",
+        tgTestFail: "ส่งไม่สำเร็จ กรุณาตรวจสอบ Bot Token, Chat ID หรือสิทธิ์บอทในกลุ่ม",
+        tgSaveSuccess: "บันทึกการตั้งค่า Telegram ลง Google Sheets เรียบร้อยแล้ว",
+        exportExcelBtn: "Export Excel",
+        sheetBtn: "ตั้งค่า Google Sheets",
+        sheetModalTitle: "เชื่อมต่อ Google Sheets & โค้ด Apps Script",
+        syncLiveBadge: "ซิงค์ Google Sheets อัตโนมัติทุก 10 วินาที",
+        syncOfflineBadge: "ยังไม่เชื่อมต่อ Google Sheets",
+        lastSyncedLabel: "ซิงค์ล่าสุด:",
+        refreshBtn: "รีเฟรชตอนนี้",
+        copyScriptBtn: "คัดลอกโค้ด Code.gs",
+        copiedBtn: "คัดลอกแล้ว!",
+        shareLinkLabel: "ลิงก์เว็บสำหรับส่งให้ลูกบ้าน / ช่างเครื่องอื่น",
+        copyBtn: "คัดลอก",
+        setupStepsTitle: "ขั้นตอนการเชื่อมต่อ Google Sheets (ทำครั้งเดียว):",
+        setupStep1: "1. เปิด Google Sheets สร้างไฟล์ใหม่ แล้วไปที่เมนู ส่วนขยาย (Extensions) > Apps Script",
+        setupStep2: "2. ลบโค้ดเดิมออก กดปุ่ม 'คัดลอกโค้ด Code.gs' ด้านล่างแล้วนำไปวาง กดบันทึก",
+        setupStep3: "3. กด ทำให้ใช้งานได้ (Deploy) > รายการใหม่ > เลือกประเภท 'เว็บแอป (Web app)'",
+        setupStep4: "4. ตั้งค่า ผู้ที่มีสิทธิ์เข้าถึง = 'ทุกคน (Anyone)' แล้วกด Deploy เพื่อรับ Web App URL",
+        setupStep5: "5. นำ URL ที่ลงท้ายด้วย /exec ไปวางที่ตัวแปร GOOGLE_SCRIPT_URL ในไฟล์ index.html แล้วอัปโหลดขึ้น GitHub"
+      },
+      en: {
+        appTitle: "Water & Electricity Meter Request",
+        appSubtitle: "Holiday Season Safety (Prevent Leaks & Short Circuits)",
+        houseLabel: "Your House Number",
+        houseHint: "* Valid range: 62/1 - 62/1578 (House 62/13 does not exist)",
+        waterSection: "Water Meter",
+        electricSection: "Electricity Meter",
+        reqNone: "No Action",
+        reqOff: "Turn OFF",
+        reqOn: "Turn ON",
+        subOff: "(Away)",
+        subOn: "(Returned)",
+        subNone: "(Normal)",
+        phoneLabel: "Contact Phone Number",
+        submitBtn: "Submit Request",
+        submittingBtn: "Saving to Google Sheets...",
+        sheetConnected: "Google Sheets Online Connected",
+        sheetNotConfigured: "GOOGLE_SCRIPT_URL not set in index.html",
+        errSheetNotReady:
+          "Cannot save because GOOGLE_SCRIPT_URL is not configured in index.html. Sign in as Admin (admin62) to copy the Apps Script code.",
+        adminLink: "Admin / Technician",
+        errHouseRange: "Please enter a valid house number (between 62/1 and 62/1578).",
+        errHouse13: "House number 62/13 does not exist in our village.",
+        errNoMeterSelected: "Please select at least one meter (Water or Electricity).",
+        errPhone: "Please enter a valid phone number (at least 9 digits).",
+        errSave: "Failed to connect to Google Sheets. Check your Web App URL and 'Anyone' access.",
+        successTitle: "Request Submitted!",
+        successDesc1: "Your request has been saved to Google Sheets.",
+        successDesc2: "Our technician will process and log the completion time shortly.",
+        successBtn: "Submit Another Request",
+        loginTitle: "Admin / Technician Login",
+        loginSubtitle: "Sign in to view requests and update meter status",
+        passwordLabel: "Password",
+        passwordPlaceholder: "Enter admin password (e.g. admin62)",
+        loginBtn: "Sign In",
+        loginErr: "Incorrect password. Please try again.",
+        backToForm: "Back to Resident Form",
+        adminTitle: "Meter Management (Google Sheets)",
+        logoutBtn: "Sign Out",
+        statTotal: "Total Requests",
+        statPending: "Pending",
+        statDone: "Completed",
+        unitHouse: "units",
+        listTitle: "Meter On/Off Requests",
+        searchPlaceholder: "Search house no. (e.g. 62/5)...",
+        filterAll: "All",
+        filterPending: "Pending",
+        filterDone: "Completed",
+        colHouse: "House / Phone",
+        colRequest: "Resident Request",
+        colTechStatus: "Technician Status & Time",
+        colAction: "Action",
+        updateBtn: "Update",
+        noData: "No records found or Google Sheets not connected",
+        loadingData: "Syncing with Google Sheets...",
+        waterShort: "Water",
+        electricShort: "Elec",
+        reqTagOff: "Req OFF",
+        reqTagOn: "Req ON",
+        statusPending: "Pending",
+        statusDoneOff: "Turned OFF",
+        statusDoneOn: "Turned ON",
+        byTech: "By",
+        modalTitle: "Update Meter Status (Technician)",
+        techNameLabel: "Technician Name",
+        techNamePlaceholder: "e.g. Somchai",
+        errTechName: "Please enter the technician name before saving.",
+        actualStatusLabel: "Select actual status completed:",
+        saveUpdateBtn: "Save Update with Current Time",
+        savingUpdateBtn: "Saving to Google Sheets...",
+        cancelBtn: "Cancel",
+        footerText: "Holiday Village Care System",
+        tgBtn: "Telegram",
+        tgModalTitle: "Telegram Notification Settings",
+        tgEnableLabel: "Enable Telegram Notifications",
+        tgBotTokenLabel: "Telegram Bot Token",
+        tgBotTokenPlaceholder: "e.g. 123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        tgBotTokenHint: "Create a bot and get your token via @BotFather on Telegram",
+        tgChatIdLabel: "Chat ID (Group or Personal Chat)",
+        tgChatIdPlaceholder: "e.g. -1001234567890 or 987654321",
+        tgChatIdHint: "Get Chat ID from @userinfobot or add the bot to your group",
+        tgEventsLabel: "Notification Triggers:",
+        tgNotifyNew: "Notify when a resident submits a new meter request",
+        tgNotifyTech: "Notify when a technician updates meter status",
+        tgTestBtn: "Send Test",
+        tgTestingBtn: "Testing...",
+        tgSaveBtn: "Save Settings",
+        tgSavingBtn: "Saving...",
+        tgErrMissing: "Please enter both Bot Token and Chat ID first.",
+        tgTestSuccess: "Test message sent to Telegram successfully!",
+        tgTestFail: "Failed to send. Please check Bot Token, Chat ID, or permissions.",
+        tgSaveSuccess: "Telegram settings saved to Google Sheets.",
+        exportExcelBtn: "Export Excel",
+        sheetBtn: "Google Sheets Setup",
+        sheetModalTitle: "Google Sheets & Apps Script Setup",
+        syncLiveBadge: "Auto-syncing Google Sheets every 10s",
+        syncOfflineBadge: "Google Sheets Not Connected",
+        lastSyncedLabel: "Last synced:",
+        refreshBtn: "Refresh",
+        copyScriptBtn: "Copy Code.gs",
+        copiedBtn: "Copied!",
+        shareLinkLabel: "App Link for Residents / Technicians",
+        copyBtn: "Copy",
+        setupStepsTitle: "Google Sheets Setup Steps (One-time):",
+        setupStep1: "1. Create a new Google Sheet, then go to Extensions > Apps Script.",
+        setupStep2: "2. Replace existing code with 'Code.gs' copied below and save.",
+        setupStep3: "3. Click Deploy > New deployment > Select type 'Web app'.",
+        setupStep4: "4. Set Who has access = 'Anyone', deploy, and copy the Web App URL.",
+        setupStep5: "5. Paste the /exec URL into GOOGLE_SCRIPT_URL in index.html and upload to GitHub."
+      }
+    };
+
+    const INITIAL_TELEGRAM_CONFIG = {
+      enabled: false,
+      botToken: "",
+      chatId: "",
+      notifyOnNewRequest: true,
+      notifyOnTechUpdate: true
+    };
+
+    // ฟังก์ชันเรียก Google Apps Script API (ใช้ text/plain เพื่อหลีกเลี่ยงปัญหา CORS Preflight)
+    const callAppsScriptGet = async (action) => {
+      const separator = GOOGLE_SCRIPT_URL.includes("?") ? "&" : "?";
+      const url = `${GOOGLE_SCRIPT_URL.trim()}${separator}action=${encodeURIComponent(
+        action
+      )}&_t=${Date.now()}`;
+      const res = await fetch(url, { method: "GET", redirect: "follow" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    };
+
+    const callAppsScriptPost = async (payload) => {
+      const res = await fetch(GOOGLE_SCRIPT_URL.trim(), {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    };
+
+    // ส่งข้อความ Telegram
+    const sendTelegramMessage = async (config, text) => {
+      if (!config || !config.botToken || !config.chatId) {
+        return { ok: false, error: "Missing credentials" };
+      }
+      try {
+        const url = `https://api.telegram.org/bot${config.botToken.trim()}/sendMessage`;
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: config.chatId.trim(),
+            text,
+            parse_mode: "HTML"
+          })
+        });
+        const data = await response.json();
+        return { ok: Boolean(data.ok), description: data.description || "" };
+      } catch (err) {
+        console.error("Telegram API Error:", err);
+        return { ok: false, error: err.message };
+      }
+    };
+
+    const formatDateTime = (dateObj = new Date(), lang = "th") => {
+      if (lang === "en") {
+        return dateObj.toLocaleString("en-GB", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        });
+      }
+      return (
+        dateObj.toLocaleString("th-TH", {
+          day: "2-digit",
+          month: "short",
+          year: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        }) + " น."
+      );
+    };
+
+    const normalizeRecord = (raw) => {
+      const waterRequest =
+        raw.waterRequest ||
+        (raw.status === "off" || raw.status === "on" ? raw.status : "none");
+      const electricRequest = raw.electricRequest || "none";
+      return {
+        ...raw,
+        house: String(raw.house || "").replace(/^'/, ""),
+        phone: String(raw.phone || "").replace(/^'/, ""),
+        waterRequest,
+        electricRequest,
+        waterActionStatus:
+          raw.waterActionStatus || (waterRequest !== "none" ? "pending" : "none"),
+        waterUpdatedAt: raw.waterUpdatedAt || "",
+        waterTechName: raw.waterTechName || "",
+        electricActionStatus:
+          raw.electricActionStatus || (electricRequest !== "none" ? "pending" : "none"),
+        electricUpdatedAt: raw.electricUpdatedAt || "",
+        electricTechName: raw.electricTechName || ""
+      };
+    };
+
+    const isRecordCompleted = (rec) => {
+      const waterDone =
+        rec.waterRequest === "none" ||
+        rec.waterActionStatus === "off" ||
+        rec.waterActionStatus === "on";
+      const electricDone =
+        rec.electricRequest === "none" ||
+        rec.electricActionStatus === "off" ||
+        rec.electricActionStatus === "on";
+      return waterDone && electricDone;
+    };
+
+    // =========================================================================
+    // 5. แอปพลิเคชันหลัก (React Component)
+    // =========================================================================
+    const App = () => {
+      const [lang, setLang] = useState("th");
+      const t = TRANSLATIONS[lang];
+
+      const [currentView, setCurrentView] = useState("form");
+
+      // ฟอร์มลูกบ้าน
+      const [houseSubNo, setHouseSubNo] = useState("");
+      const [waterRequest, setWaterRequest] = useState("off");
+      const [electricRequest, setElectricRequest] = useState("none");
+      const [phone, setPhone] = useState("");
+      const [error, setError] = useState("");
+      const [isSubmitting, setIsSubmitting] = useState(false);
+
+      // แอดมิน
+      const [adminPassword, setAdminPassword] = useState("");
+      const [isAdminAuth, setIsAdminAuth] = useState(false);
+      const [loginError, setLoginError] = useState("");
+
+      // ข้อมูลจาก Google Sheets (ไม่มี LocalStorage)
+      const [records, setRecords] = useState([]);
+      const [isLoadingRecords, setIsLoadingRecords] = useState(false);
+      const [lastSyncedAt, setLastSyncedAt] = useState("");
+      const [syncError, setSyncError] = useState("");
+
+      // ค้นหา & กรอง
+      const [searchQuery, setSearchQuery] = useState("");
+      const [statusFilter, setStatusFilter] = useState("all");
+
+      // หน้าต่างอัปเดตสถานะช่าง
+      const [editingRecord, setEditingRecord] = useState(null);
+      const [techName, setTechName] = useState("");
+      const [editWaterAction, setEditWaterAction] = useState("pending");
+      const [editElectricAction, setEditElectricAction] = useState("pending");
+      const [modalError, setModalError] = useState("");
+      const [isUpdating, setIsUpdating] = useState(false);
+
+      // หน้าต่างตั้งค่า Telegram
+      const [telegramConfig, setTelegramConfig] = useState(INITIAL_TELEGRAM_CONFIG);
+      const [showTelegramModal, setShowTelegramModal] = useState(false);
+      const [tgForm, setTgForm] = useState(INITIAL_TELEGRAM_CONFIG);
+      const [tgFeedback, setTgFeedback] = useState({ type: "", message: "" });
+      const [isSavingTg, setIsSavingTg] = useState(false);
+      const [isTestingTg, setIsTestingTg] = useState(false);
+
+      // หน้าต่างตั้งค่า Google Sheets & คัดลอก Code.gs
+      const [showSheetModal, setShowSheetModal] = useState(false);
+      const [copiedScript, setCopiedScript] = useState(false);
+      const [copiedLink, setCopiedLink] = useState(false);
+
+      // โหลดเฉพาะการตั้งค่า Telegram เมื่อเปิดหน้าลูกบ้าน (ไม่ดึงข้อมูลลูกบ้านคนอื่นเพื่อความเป็นส่วนตัว)
+      useEffect(() => {
+        if (!isSheetConfigured) return;
+        callAppsScriptGet("getSettings")
+          .then((res) => {
+            if (res && res.ok && res.telegram) {
+              setTelegramConfig({ ...INITIAL_TELEGRAM_CONFIG, ...res.telegram });
+            }
+          })
+          .catch((err) => console.error("โหลดการตั้งค่าไม่สำเร็จ:", err));
+      }, []);
+
+      // ฟังก์ชันดึงข้อมูลล่าสุดทั้งหมดจาก Google Sheets (เรียกใช้เฉพาะหน้าแอดมิน)
+      const fetchAdminRecords = useCallback(
+        async (silent = false) => {
+          if (!isSheetConfigured || !isAdminAuth) return;
+          if (!silent) setIsLoadingRecords(true);
+          setSyncError("");
+          try {
+            const res = await callAppsScriptGet("getAll");
+            if (res && res.ok) {
+              const normalized = (res.records || []).map(normalizeRecord);
+              normalized.sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
+              setRecords(normalized);
+              if (res.telegram) {
+                setTelegramConfig({ ...INITIAL_TELEGRAM_CONFIG, ...res.telegram });
+              }
+              setLastSyncedAt(formatDateTime(new Date(), lang));
+            } else {
+              setSyncError(res?.error || t.errSave);
+            }
+          } catch (err) {
+            console.error("ซิงค์ Google Sheets ไม่สำเร็จ:", err);
+            setSyncError(t.errSave);
+          } finally {
+            if (!silent) setIsLoadingRecords(false);
+          }
+        },
+        [isAdminAuth, lang, t.errSave]
+      );
+
+      // ซิงค์อัตโนมัติทุก 10 วินาทีเมื่ออยู่ในหน้าหลังบ้าน เพื่อให้หลายเครื่องอัปเดตตรงกันตลอด
+      useEffect(() => {
+        if (!isAdminAuth || !isSheetConfigured) {
+          setRecords([]);
+          return;
+        }
+        fetchAdminRecords(false);
+        const timer = setInterval(() => {
+          fetchAdminRecords(true);
+        }, AUTO_SYNC_INTERVAL_MS);
+        return () => clearInterval(timer);
+      }, [isAdminAuth, fetchAdminRecords]);
+
+      // ส่งคำขอจากลูกบ้านไปยัง Google Sheets
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        setError("");
+
+        const trimmedSubNo = houseSubNo.trim();
+        const subNo = Number(trimmedSubNo);
+
+        if (!trimmedSubNo || !Number.isInteger(subNo) || subNo < 1 || subNo > 1578) {
+          setError(t.errHouseRange);
+          return;
+        }
+        if (subNo === 13) {
+          setError(t.errHouse13);
+          return;
+        }
+        if (waterRequest === "none" && electricRequest === "none") {
+          setError(t.errNoMeterSelected);
+          return;
+        }
+        const cleanedPhone = phone.replace(/[-\s]/g, "");
+        if (!cleanedPhone || cleanedPhone.length < 9 || !/^\d+$/.test(cleanedPhone)) {
+          setError(t.errPhone);
+          return;
+        }
+        if (!isSheetConfigured) {
+          setError(t.errSheetNotReady);
+          return;
+        }
+
+        setIsSubmitting(true);
+        const now = new Date();
+        const newRecord = {
+          id: `house-${subNo}`,
+          house: `62/${subNo}`,
+          subNo,
+          waterRequest,
+          electricRequest,
+          phone: phone.trim(),
+          timestamp: formatDateTime(now, lang),
+          timestampMs: now.getTime(),
+          waterActionStatus: waterRequest !== "none" ? "pending" : "none",
+          waterUpdatedAt: "",
+          waterTechName: "",
+          electricActionStatus: electricRequest !== "none" ? "pending" : "none",
+          electricUpdatedAt: "",
+          electricTechName: ""
+        };
+
+        try {
+          const res = await callAppsScriptPost({
+            action: "submitRequest",
+            record: newRecord
+          });
+          if (!res || !res.ok) {
+            throw new Error(res?.error || "Save failed");
+          }
+
+          if (
+            telegramConfig.enabled &&
+            telegramConfig.notifyOnNewRequest &&
+            telegramConfig.botToken &&
+            telegramConfig.chatId
+          ) {
+            const waterLabel =
+              waterRequest === "off"
+                ? "🔴 ขอปิดมิเตอร์ (OFF)"
+                : waterRequest === "on"
+                ? "🔵 ขอเปิดมิเตอร์ (ON)"
+                : "➖ ไม่แจ้ง";
+            const elecLabel =
+              electricRequest === "off"
+                ? "🔴 ขอปิดมิเตอร์ (OFF)"
+                : electricRequest === "on"
+                ? "🟡 ขอเปิดมิเตอร์ (ON)"
+                : "➖ ไม่แจ้ง";
+            const msg =
+              `🔔 <b>แจ้งเปิด-ปิดมิเตอร์ใหม่</b>\n` +
+              `🏠 <b>บ้านเลขที่:</b> ${newRecord.house}\n` +
+              `💧 <b>มิเตอร์น้ำ:</b> ${waterLabel}\n` +
+              `⚡ <b>มิเตอร์ไฟ:</b> ${elecLabel}\n` +
+              `📞 <b>เบอร์ติดต่อ:</b> ${newRecord.phone}\n` +
+              `🕒 <b>เวลาที่แจ้ง:</b> ${newRecord.timestamp}`;
+            sendTelegramMessage(telegramConfig, msg);
+          }
+
+          setIsSubmitting(false);
+          setCurrentView("success");
+          setHouseSubNo("");
+          setPhone("");
+          setWaterRequest("off");
+          setElectricRequest("none");
+        } catch (err) {
+          console.error("บันทึกข้อมูลลง Google Sheets ไม่สำเร็จ:", err);
+          setError(t.errSave);
+          setIsSubmitting(false);
+        }
+      };
+
+      const openUpdateModal = (record) => {
+        setEditingRecord(record);
+        setEditWaterAction(record.waterActionStatus);
+        setEditElectricAction(record.electricActionStatus);
+        setModalError("");
+        if (!techName) {
+          setTechName(record.waterTechName || record.electricTechName || "");
+        }
+      };
+
+      // ช่างอัปเดตสถานะและบันทึกลง Google Sheets (พร้อม LockService ป้องกันข้อมูลทับกัน)
+      const handleSaveTechUpdate = async (e) => {
+        e.preventDefault();
+        if (!editingRecord) return;
+
+        const trimmedTech = techName.trim();
+        const hasCompletedAction =
+          editWaterAction === "off" ||
+          editWaterAction === "on" ||
+          editElectricAction === "off" ||
+          editElectricAction === "on";
+
+        if (hasCompletedAction && !trimmedTech) {
+          setModalError(t.errTechName);
+          return;
+        }
+        if (!isSheetConfigured) {
+          setModalError(t.errSheetNotReady);
+          return;
+        }
+
+        setIsUpdating(true);
+        setModalError("");
+
+        const nowFormatted = formatDateTime(new Date(), lang);
+        const waterChanged = editWaterAction !== editingRecord.waterActionStatus;
+        const electricChanged = editElectricAction !== editingRecord.electricActionStatus;
+
+        const patch = {};
+        if (waterChanged) {
+          patch.waterActionStatus = editWaterAction;
+          patch.waterUpdatedAt =
+            editWaterAction === "pending" || editWaterAction === "none" ? "" : nowFormatted;
+          patch.waterTechName =
+            editWaterAction === "pending" || editWaterAction === "none" ? "" : trimmedTech;
+        }
+        if (electricChanged) {
+          patch.electricActionStatus = editElectricAction;
+          patch.electricUpdatedAt =
+            editElectricAction === "pending" || editElectricAction === "none"
+              ? ""
+              : nowFormatted;
+          patch.electricTechName =
+            editElectricAction === "pending" || editElectricAction === "none"
+              ? ""
+              : trimmedTech;
+        }
+
+        const updatedRecord = { ...editingRecord, ...patch };
+
+        try {
+          const res = await callAppsScriptPost({
+            action: "updateTechStatus",
+            id: editingRecord.id,
+            patch
+          });
+          if (!res || !res.ok) throw new Error(res?.error || "Update failed");
+
+          if (
+            telegramConfig.enabled &&
+            telegramConfig.notifyOnTechUpdate &&
+            telegramConfig.botToken &&
+            telegramConfig.chatId
+          ) {
+            const fmtAct = (act, at) => {
+              if (act === "off") return `✅ ปิดแล้ว (${at})`;
+              if (act === "on") return `✅ เปิดแล้ว (${at})`;
+              if (act === "pending") return `⏳ รอดำเนินการ`;
+              return `➖ ไม่เกี่ยวข้อง`;
+            };
+            const msg =
+              `🛠️ <b>อัปเดตสถานะมิเตอร์โดยช่าง</b>\n` +
+              `🏠 <b>บ้านเลขที่:</b> ${updatedRecord.house}\n` +
+              `👷 <b>ผู้ดำเนินการ:</b> ${trimmedTech || "-"}\n` +
+              `💧 <b>มิเตอร์น้ำ:</b> ${fmtAct(
+                updatedRecord.waterActionStatus,
+                updatedRecord.waterUpdatedAt
+              )}\n` +
+              `⚡ <b>มิเตอร์ไฟ:</b> ${fmtAct(
+                updatedRecord.electricActionStatus,
+                updatedRecord.electricUpdatedAt
+              )}`;
+            sendTelegramMessage(telegramConfig, msg);
+          }
+
+          setIsUpdating(false);
+          setEditingRecord(null);
+          fetchAdminRecords(true);
+        } catch (err) {
+          console.error("อัปเดตสถานะไม่สำเร็จ:", err);
+          setModalError(t.errSave);
+          setIsUpdating(false);
+        }
+      };
+
+      const handleAdminLogin = (e) => {
+        e.preventDefault();
+        if (adminPassword === ADMIN_PASSWORD) {
+          setIsAdminAuth(true);
+          setCurrentView("admin");
+          setLoginError("");
+          setAdminPassword("");
+        } else {
+          setLoginError(t.loginErr);
+        }
+      };
+
+      const handleAdminLogout = () => {
+        setIsAdminAuth(false);
+        setRecords([]);
+        setSearchQuery("");
+        setStatusFilter("all");
+        setEditingRecord(null);
+        setShowTelegramModal(false);
+        setShowSheetModal(false);
+        setCurrentView("form");
+      };
+
+      const handleCopyText = (text, target) => {
+        try {
+          const textArea = document.createElement("textarea");
+          textArea.value = text;
+          textArea.style.position = "fixed";
+          textArea.style.opacity = "0";
+          document.body.appendChild(textArea);
+          textArea.focus();
+          textArea.select();
+          document.execCommand("copy");
+          document.body.removeChild(textArea);
+
+          if (target === "script") {
+            setCopiedScript(true);
+            setTimeout(() => setCopiedScript(false), 2500);
+          } else if (target === "link") {
+            setCopiedLink(true);
+            setTimeout(() => setCopiedLink(false), 2000);
+          }
+        } catch (err) {
+          console.error("คัดลอกไม่สำเร็จ:", err);
+        }
+      };
+
+      const openTelegramModal = () => {
+        setTgForm({ ...telegramConfig });
+        setTgFeedback({ type: "", message: "" });
+        setShowTelegramModal(true);
+      };
+
+      const handleTestTelegram = async () => {
+        if (!tgForm.botToken.trim() || !tgForm.chatId.trim()) {
+          setTgFeedback({ type: "error", message: t.tgErrMissing });
+          return;
+        }
+        setIsTestingTg(true);
+        setTgFeedback({ type: "", message: "" });
+        const testText =
+          `✅ <b>ทดสอบการเชื่อมต่อ Telegram สำเร็จ!</b>\n` +
+          `ระบบแจ้งเปิด-ปิดมิเตอร์ (Google Sheets) พร้อมส่งแจ้งเตือนแล้ว\n` +
+          `🕒 ${formatDateTime(new Date(), lang)}`;
+        const result = await sendTelegramMessage(tgForm, testText);
+        setIsTestingTg(false);
+        if (result.ok) {
+          setTgFeedback({ type: "success", message: t.tgTestSuccess });
+        } else {
+          setTgFeedback({
+            type: "error",
+            message: result.description
+              ? `${t.tgTestFail} (${result.description})`
+              : t.tgTestFail
+          });
+        }
+      };
+
+      const handleSaveTelegramConfig = async (e) => {
+        e.preventDefault();
+        setTgFeedback({ type: "", message: "" });
+
+        if (tgForm.enabled && (!tgForm.botToken.trim() || !tgForm.chatId.trim())) {
+          setTgFeedback({ type: "error", message: t.tgErrMissing });
+          return;
+        }
+        if (!isSheetConfigured) {
+          setTgFeedback({ type: "error", message: t.errSheetNotReady });
+          return;
+        }
+
+        setIsSavingTg(true);
+        const cleanedConfig = {
+          enabled: Boolean(tgForm.enabled),
+          botToken: tgForm.botToken.trim(),
+          chatId: tgForm.chatId.trim(),
+          notifyOnNewRequest: Boolean(tgForm.notifyOnNewRequest),
+          notifyOnTechUpdate: Boolean(tgForm.notifyOnTechUpdate)
+        };
+
+        try {
+          const res = await callAppsScriptPost({
+            action: "saveTelegram",
+            config: cleanedConfig
+          });
+          if (!res || !res.ok) throw new Error(res?.error || "Save failed");
+          setTelegramConfig(cleanedConfig);
+          setIsSavingTg(false);
+          setTgFeedback({ type: "success", message: t.tgSaveSuccess });
+        } catch (err) {
+          console.error("บันทึก Telegram ไม่สำเร็จ:", err);
+          setIsSavingTg(false);
+          setTgFeedback({ type: "error", message: t.errSave });
+        }
+      };
+
+      const handleExportExcel = (recordsToExport) => {
+        if (!recordsToExport || recordsToExport.length === 0) return;
+        const mapReqLabel = (req) => {
+          if (req === "off") return lang === "th" ? "ขอปิดมิเตอร์" : "Turn OFF";
+          if (req === "on") return lang === "th" ? "ขอเปิดมิเตอร์" : "Turn ON";
+          return lang === "th" ? "ไม่แจ้ง" : "No Action";
+        };
+        const mapActionLabel = (action) => {
+          if (action === "off") return lang === "th" ? "ปิดแล้ว" : "Turned OFF";
+          if (action === "on") return lang === "th" ? "เปิดแล้ว" : "Turned ON";
+          if (action === "pending") return lang === "th" ? "รอดำเนินการ" : "Pending";
+          return "-";
+        };
+        const escapeCsv = (val, forceText = false) => {
+          const str = String(val ?? "").replace(/"/g, '""');
+          return forceText && str ? `"=""${str}"""` : `"${str}"`;
+        };
+        const headers =
+          lang === "th"
+            ? [
+                "บ้านเลขที่",
+                "เบอร์โทรศัพท์",
+                "เวลาที่ลูกบ้านแจ้ง",
+                "คำขอมิเตอร์น้ำ",
+                "สถานะช่าง (น้ำ)",
+                "เวลาดำเนินการ (น้ำ)",
+                "ช่างผู้ดำเนินการ (น้ำ)",
+                "คำขอมิเตอร์ไฟ",
+                "สถานะช่าง (ไฟ)",
+                "เวลาดำเนินการ (ไฟ)",
+                "ช่างผู้ดำเนินการ (ไฟ)"
+              ]
+            : [
+                "House No.",
+                "Phone Number",
+                "Requested At",
+                "Water Request",
+                "Water Status",
+                "Water Updated At",
+                "Water Technician",
+                "Electricity Request",
+                "Electricity Status",
+                "Electricity Updated At",
+                "Electricity Technician"
+              ];
+
+        const rows = recordsToExport.map((rec) => [
+          escapeCsv(rec.house, true),
+          escapeCsv(rec.phone, true),
+          escapeCsv(rec.timestamp),
+          escapeCsv(mapReqLabel(rec.waterRequest)),
+          escapeCsv(mapActionLabel(rec.waterActionStatus)),
+          escapeCsv(rec.waterUpdatedAt || "-"),
+          escapeCsv(rec.waterTechName || "-"),
+          escapeCsv(mapReqLabel(rec.electricRequest)),
+          escapeCsv(mapActionLabel(rec.electricActionStatus)),
+          escapeCsv(rec.electricUpdatedAt || "-"),
+          escapeCsv(rec.electricTechName || "-")
+        ]);
+
+        const csvContent =
+          "\uFEFF" +
+          [headers.map((h) => escapeCsv(h)).join(","), ...rows.map((r) => r.join(","))].join(
+            "\r\n"
+          );
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", `meter-requests-${new Date().toISOString().slice(0, 10)}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      };
+
+      const renderLanguageToggle = () => (
+        <div className="flex justify-end mb-4">
+          <div className="inline-flex items-center bg-white rounded-full p-1 shadow-sm border border-blue-100">
+            <Icons.Globe size={14} className="text-blue-500 ml-2 mr-1.5" />
+            <button
+              type="button"
+              onClick={() => setLang("th")}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                lang === "th"
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "text-gray-500 hover:text-gray-800"
+              }`}
+            >
+              ไทย
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang("en")}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                lang === "en"
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "text-gray-500 hover:text-gray-800"
+              }`}
+            >
+              EN
+            </button>
+          </div>
+        </div>
+      );
+
+      // หน้าฟอร์มสำหรับลูกบ้าน
+      const renderForm = () => (
+        <div className="max-w-lg mx-auto bg-white rounded-2xl shadow-xl overflow-hidden border border-blue-100">
+          <div className="bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 p-6 text-center relative overflow-hidden">
+            <div className="absolute top-0 right-0 opacity-15 transform translate-x-4 -translate-y-4 pointer-events-none">
+              <Icons.Zap size={96} />
+            </div>
+            <div className="absolute bottom-0 left-0 opacity-15 transform -translate-x-4 translate-y-4 pointer-events-none">
+              <Icons.Droplets size={86} />
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white relative z-10">
+              {t.appTitle}
+            </h1>
+            <p className="text-blue-100 mt-1 relative z-10 text-xs sm:text-sm">
+              {t.appSubtitle}
+            </p>
+          </div>
+
+          <div className="p-6">
+            {!isSheetConfigured && (
+              <div className="mb-4 p-3.5 bg-amber-50 text-amber-800 rounded-xl flex items-start text-xs sm:text-sm border border-amber-200">
+                <Icons.AlertCircle size={18} className="mr-2 mt-0.5 flex-shrink-0 text-amber-600" />
+                <span>{t.errSheetNotReady}</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-xl flex items-start text-sm border border-red-200">
+                <Icons.AlertCircle size={18} className="mr-2 mt-0.5 flex-shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-5">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1.5 flex items-center">
+                  <Icons.Home size={16} className="mr-1.5 text-blue-600" /> {t.houseLabel}
+                </label>
+                <div className="flex items-stretch">
+                  <div className="bg-gray-100 border border-gray-300 rounded-l-xl px-4 py-3 text-lg font-bold text-gray-600 flex items-center justify-center select-none">
+                    62 /
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    max="1578"
+                    value={houseSubNo}
+                    onChange={(e) => setHouseSubNo(e.target.value)}
+                    placeholder="1 - 1578"
+                    className="flex-1 border border-l-0 border-gray-300 rounded-r-xl px-4 py-3 text-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  />
+                </div>
+                <p className="text-xs text-gray-500 mt-1.5 ml-1">{t.houseHint}</p>
+              </div>
+
+              <div className="bg-sky-50/60 p-4 rounded-xl border border-sky-100">
+                <label className="block text-sm font-semibold text-sky-900 mb-2.5 flex items-center">
+                  <Icons.Droplets size={17} className="mr-1.5 text-sky-600" /> {t.waterSection}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWaterRequest("off")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      waterRequest === "off"
+                        ? "border-red-500 bg-red-50 text-red-700 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
+                    }`}
+                  >
+                    <Icons.Droplet
+                      size={20}
+                      className={`mb-1 ${waterRequest === "off" ? "text-red-500" : "text-gray-400"}`}
+                    />
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqOff}</span>
+                    <span className="text-[11px] opacity-80">{t.subOff}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWaterRequest("on")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      waterRequest === "on"
+                        ? "border-blue-500 bg-blue-50 text-blue-700 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
+                    }`}
+                  >
+                    <Icons.Droplets
+                      size={20}
+                      className={`mb-1 ${waterRequest === "on" ? "text-blue-500" : "text-gray-400"}`}
+                    />
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqOn}</span>
+                    <span className="text-[11px] opacity-80">{t.subOn}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWaterRequest("none")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      waterRequest === "none"
+                        ? "border-gray-500 bg-gray-100 text-gray-800 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-400 hover:border-gray-300"
+                    }`}
+                  >
+                    <span className="text-base font-bold mb-1 leading-none">—</span>
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqNone}</span>
+                    <span className="text-[11px] opacity-80">{t.subNone}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-amber-50/60 p-4 rounded-xl border border-amber-100">
+                <label className="block text-sm font-semibold text-amber-900 mb-2.5 flex items-center">
+                  <Icons.Zap size={17} className="mr-1.5 text-amber-500" /> {t.electricSection}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setElectricRequest("off")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      electricRequest === "off"
+                        ? "border-red-500 bg-red-50 text-red-700 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
+                    }`}
+                  >
+                    <Icons.ZapOff
+                      size={20}
+                      className={`mb-1 ${electricRequest === "off" ? "text-red-500" : "text-gray-400"}`}
+                    />
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqOff}</span>
+                    <span className="text-[11px] opacity-80">{t.subOff}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setElectricRequest("on")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      electricRequest === "on"
+                        ? "border-amber-500 bg-amber-50 text-amber-700 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
+                    }`}
+                  >
+                    <Icons.Zap
+                      size={20}
+                      className={`mb-1 ${electricRequest === "on" ? "text-amber-500" : "text-gray-400"}`}
+                    />
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqOn}</span>
+                    <span className="text-[11px] opacity-80">{t.subOn}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setElectricRequest("none")}
+                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
+                      electricRequest === "none"
+                        ? "border-gray-500 bg-gray-100 text-gray-800 shadow-sm"
+                        : "border-gray-200 bg-white text-gray-400 hover:border-gray-300"
+                    }`}
+                  >
+                    <span className="text-base font-bold mb-1 leading-none">—</span>
+                    <span className="font-semibold text-xs sm:text-sm">{t.reqNone}</span>
+                    <span className="text-[11px] opacity-80">{t.subNone}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1.5 flex items-center">
+                  <Icons.Phone size={16} className="mr-1.5 text-blue-600" /> {t.phoneLabel}
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="08X-XXX-XXXX"
+                  className="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-4 rounded-xl shadow-md transition-colors disabled:opacity-70"
+              >
+                {isSubmitting ? t.submittingBtn : t.submitBtn}
+              </button>
+            </form>
+          </div>
+
+          <div className="bg-gray-50 px-6 py-4 border-t border-gray-100 flex justify-between items-center gap-2">
+            <span className="text-xs text-gray-500 flex items-center">
+              <span
+                className={`w-2 h-2 rounded-full mr-1.5 flex-shrink-0 ${
+                  isSheetConfigured ? "bg-emerald-500 animate-pulse" : "bg-red-500"
+                }`}
+              />
+              {isSheetConfigured ? t.sheetConnected : t.sheetNotConfigured}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentView("adminLogin")}
+              className="text-xs text-gray-600 hover:text-blue-600 flex items-center transition-colors font-semibold whitespace-nowrap"
+            >
+              <Icons.ShieldCheck size={15} className="mr-1" /> {t.adminLink}
+            </button>
+          </div>
+        </div>
+      );
+
+      // หน้าเข้าสู่ระบบแอดมิน
+      const renderAdminLogin = () => (
+        <div className="max-w-md mx-auto bg-white rounded-2xl shadow-xl overflow-hidden border border-blue-100">
+          <div className="bg-gray-800 p-6 text-center">
+            <div className="w-14 h-14 bg-gray-700 rounded-full flex items-center justify-center mx-auto mb-3">
+              <Icons.Lock size={28} className="text-blue-400" />
+            </div>
+            <h2 className="text-xl font-bold text-white">{t.loginTitle}</h2>
+            <p className="text-gray-400 text-sm mt-1">{t.loginSubtitle}</p>
+          </div>
+
+          <div className="p-6">
+            {loginError && (
+              <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm border border-red-200 flex items-center">
+                <Icons.AlertCircle size={16} className="mr-2 flex-shrink-0" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminLogin} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  {t.passwordLabel}
+                </label>
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  className="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500 outline-none"
+                  placeholder={t.passwordPlaceholder}
+                  autoFocus
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full bg-gray-800 hover:bg-gray-900 text-white font-bold py-3 rounded-xl transition-colors"
+              >
+                {t.loginBtn}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentView("form");
+                setLoginError("");
+                setAdminPassword("");
+              }}
+              className="mt-4 w-full text-sm text-gray-500 hover:text-gray-700 py-2 flex items-center justify-center"
+            >
+              <Icons.ArrowLeft size={16} className="mr-1" /> {t.backToForm}
+            </button>
+          </div>
+        </div>
+      );
+
+      // หน้าบันทึกสำเร็จ
+      const renderSuccess = () => (
+        <div className="max-w-md mx-auto bg-white rounded-2xl shadow-xl overflow-hidden border border-blue-100 text-center p-8">
+          <div className="flex justify-center mb-4">
+            <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center">
+              <Icons.CheckCircle2 size={44} className="text-green-500" />
+            </div>
+          </div>
+          <h2 className="text-2xl font-bold text-gray-800 mb-2">{t.successTitle}</h2>
+          <p className="text-gray-600 mb-6 text-sm leading-relaxed">
+            {t.successDesc1}
+            <br />
+            {t.successDesc2}
+          </p>
+          <button
+            type="button"
+            onClick={() => setCurrentView("form")}
+            className="bg-blue-50 text-blue-700 font-semibold py-2.5 px-6 rounded-xl hover:bg-blue-100 transition-colors"
+          >
+            {t.successBtn}
+          </button>
+        </div>
+      );
+
+      const renderTechBadge = (type, reqStatus, actionStatus, updatedAt, tech) => {
+        if (reqStatus === "none" && (actionStatus === "none" || actionStatus === "pending")) {
+          return null;
+        }
+        const label = type === "water" ? t.waterShort : t.electricShort;
+
+        if (actionStatus === "off" || actionStatus === "on") {
+          return (
+            <div className="flex flex-col bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 text-xs">
+              <div className="flex items-center font-semibold text-emerald-800">
+                <Icons.CheckCircle2 size={13} className="mr-1 text-emerald-600 flex-shrink-0" />
+                <span>
+                  {label}: {actionStatus === "off" ? t.statusDoneOff : t.statusDoneOn}
+                </span>
+              </div>
+              <div className="text-[11px] text-emerald-700 mt-0.5 flex flex-wrap items-center gap-x-2">
+                <span className="inline-flex items-center">
+                  <Icons.Clock size={11} className="mr-1" />
+                  {updatedAt || "-"}
+                </span>
+                {tech && (
+                  <span className="inline-flex items-center font-medium">
+                    <Icons.UserCheck size={11} className="mr-0.5" />
+                    {t.byTech} {tech}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="inline-flex items-center bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-2.5 py-1 text-xs font-medium">
+            <Icons.Clock size={12} className="mr-1 text-amber-600" />
+            {label}: {t.statusPending}
+          </div>
+        );
+      };
+
+      // Modal อัปเดตสถานะของช่าง
+      const renderUpdateModal = () => {
+        if (!editingRecord) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-gray-200">
+              <div className="bg-gray-800 px-5 py-4 flex items-center justify-between text-white">
+                <div className="flex items-center">
+                  <Icons.Wrench size={18} className="mr-2 text-blue-400" />
+                  <div>
+                    <h3 className="font-bold text-base">{t.modalTitle}</h3>
+                    <p className="text-xs text-gray-300">
+                      {editingRecord.house} • {editingRecord.phone}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRecord(null);
+                    setModalError("");
+                  }}
+                  className="text-gray-400 hover:text-white p-1 rounded-lg"
+                >
+                  <Icons.X size={20} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveTechUpdate} className="p-5 space-y-4">
+                {modalError && (
+                  <div className="p-3 bg-red-50 text-red-600 rounded-xl text-xs border border-red-200 flex items-start">
+                    <Icons.AlertCircle size={15} className="mr-1.5 mt-0.5 flex-shrink-0" />
+                    <span>{modalError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1 flex items-center">
+                    <Icons.UserCheck size={15} className="mr-1.5 text-blue-600" />
+                    {t.techNameLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={techName}
+                    onChange={(e) => setTechName(e.target.value)}
+                    placeholder={t.techNamePlaceholder}
+                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                </div>
+
+                <div className="space-y-3">
+                  <p className="text-xs font-bold text-gray-600">{t.actualStatusLabel}</p>
+
+                  {editingRecord.waterRequest !== "none" && (
+                    <div className="bg-sky-50/70 border border-sky-100 rounded-xl p-3.5">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-bold text-sky-900 flex items-center">
+                          <Icons.Droplets size={14} className="mr-1 text-sky-600" />
+                          {t.waterSection}
+                        </span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white text-sky-700 border border-sky-200">
+                          {editingRecord.waterRequest === "off" ? t.reqTagOff : t.reqTagOn}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {["pending", "off", "on"].map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setEditWaterAction(st)}
+                            className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all ${
+                              editWaterAction === st
+                                ? st === "pending"
+                                  ? "bg-amber-100 border-amber-400 text-amber-800"
+                                  : st === "off"
+                                  ? "bg-emerald-600 border-emerald-600 text-white"
+                                  : "bg-blue-600 border-blue-600 text-white"
+                                : "bg-white border-gray-200 text-gray-600"
+                            }`}
+                          >
+                            {st === "pending"
+                              ? t.statusPending
+                              : st === "off"
+                              ? t.statusDoneOff
+                              : t.statusDoneOn}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {editingRecord.electricRequest !== "none" && (
+                    <div className="bg-amber-50/70 border border-amber-100 rounded-xl p-3.5">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-bold text-amber-900 flex items-center">
+                          <Icons.Zap size={14} className="mr-1 text-amber-500" />
+                          {t.electricSection}
+                        </span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white text-amber-700 border border-amber-200">
+                          {editingRecord.electricRequest === "off" ? t.reqTagOff : t.reqTagOn}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {["pending", "off", "on"].map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setEditElectricAction(st)}
+                            className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all ${
+                              editElectricAction === st
+                                ? st === "pending"
+                                  ? "bg-amber-100 border-amber-400 text-amber-800"
+                                  : st === "off"
+                                  ? "bg-emerald-600 border-emerald-600 text-white"
+                                  : "bg-amber-500 border-amber-500 text-white"
+                                : "bg-white border-gray-200 text-gray-600"
+                            }`}
+                          >
+                            {st === "pending"
+                              ? t.statusPending
+                              : st === "off"
+                              ? t.statusDoneOff
+                              : t.statusDoneOn}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRecord(null);
+                      setModalError("");
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl border border-gray-300 text-gray-600 font-semibold text-sm hover:bg-gray-50"
+                  >
+                    {t.cancelBtn}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isUpdating}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-sm disabled:opacity-60"
+                  >
+                    {isUpdating ? t.savingUpdateBtn : t.saveUpdateBtn}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      };
+
+      // Modal ตั้งค่า Telegram
+      const renderTelegramModal = () => {
+        if (!showTelegramModal) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-gray-200 max-h-[90vh] flex flex-col">
+              <div className="bg-sky-700 px-5 py-4 flex items-center justify-between text-white flex-shrink-0">
+                <div className="flex items-center">
+                  <Icons.Bell size={18} className="mr-2 text-sky-200" />
+                  <h3 className="font-bold text-base">{t.tgModalTitle}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTelegramModal(false);
+                    setTgFeedback({ type: "", message: "" });
+                  }}
+                  className="text-sky-200 hover:text-white p-1 rounded-lg"
+                >
+                  <Icons.X size={20} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveTelegramConfig} className="p-5 space-y-4 overflow-y-auto">
+                {tgFeedback.message && (
+                  <div
+                    className={`p-3 rounded-xl text-xs border flex items-start ${
+                      tgFeedback.type === "success"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-red-50 text-red-600 border-red-200"
+                    }`}
+                  >
+                    {tgFeedback.type === "success" ? (
+                      <Icons.CheckCircle2 size={15} className="mr-1.5 mt-0.5 flex-shrink-0 text-emerald-600" />
+                    ) : (
+                      <Icons.AlertCircle size={15} className="mr-1.5 mt-0.5 flex-shrink-0 text-red-500" />
+                    )}
+                    <span>{tgFeedback.message}</span>
+                  </div>
+                )}
+
+                <label className="flex items-center justify-between bg-sky-50/70 border border-sky-100 rounded-xl p-3.5 cursor-pointer">
+                  <span className="text-sm font-bold text-sky-900">{t.tgEnableLabel}</span>
+                  <input
+                    type="checkbox"
+                    checked={tgForm.enabled}
+                    onChange={(e) => setTgForm((p) => ({ ...p, enabled: e.target.checked }))}
+                    className="w-5 h-5 accent-sky-600 rounded cursor-pointer"
+                  />
+                </label>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    {t.tgBotTokenLabel}
+                  </label>
+                  <input
+                    type="password"
+                    value={tgForm.botToken}
+                    onChange={(e) => setTgForm((p) => ({ ...p, botToken: e.target.value }))}
+                    placeholder={t.tgBotTokenPlaceholder}
+                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                  <p className="text-[11px] text-gray-500 mt-1">{t.tgBotTokenHint}</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    {t.tgChatIdLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={tgForm.chatId}
+                    onChange={(e) => setTgForm((p) => ({ ...p, chatId: e.target.value }))}
+                    placeholder={t.tgChatIdPlaceholder}
+                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                  <p className="text-[11px] text-gray-500 mt-1">{t.tgChatIdHint}</p>
+                </div>
+
+                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 space-y-2.5">
+                  <p className="text-xs font-bold text-gray-700">{t.tgEventsLabel}</p>
+                  <label className="flex items-start gap-2.5 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tgForm.notifyOnNewRequest}
+                      onChange={(e) =>
+                        setTgForm((p) => ({ ...p, notifyOnNewRequest: e.target.checked }))
+                      }
+                      className="mt-0.5 accent-sky-600 rounded"
+                    />
+                    <span>{t.tgNotifyNew}</span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tgForm.notifyOnTechUpdate}
+                      onChange={(e) =>
+                        setTgForm((p) => ({ ...p, notifyOnTechUpdate: e.target.checked }))
+                      }
+                      className="mt-0.5 accent-sky-600 rounded"
+                    />
+                    <span>{t.tgNotifyTech}</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleTestTelegram}
+                  disabled={isTestingTg}
+                  className="w-full py-2.5 px-4 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 font-semibold text-xs sm:text-sm flex items-center justify-center disabled:opacity-60"
+                >
+                  <Icons.Send size={14} className="mr-1.5" />
+                  {isTestingTg ? t.tgTestingBtn : t.tgTestBtn}
+                </button>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTelegramModal(false);
+                      setTgFeedback({ type: "", message: "" });
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl border border-gray-300 text-gray-600 font-semibold text-sm hover:bg-gray-50"
+                  >
+                    {t.cancelBtn}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingTg}
+                    className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-sm disabled:opacity-60"
+                  >
+                    {isSavingTg ? t.tgSavingBtn : t.tgSaveBtn}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      };
+
+      // Modal ตั้งค่า Google Sheets & ปุ่มคัดลอกโค้ด Apps Script (Code.gs)
+      const renderSheetModal = () => {
+        if (!showSheetModal) return null;
+        const currentUrl = window.location.href;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-200 max-h-[90vh] flex flex-col">
+              <div className="bg-emerald-700 px-5 py-4 flex items-center justify-between text-white flex-shrink-0">
+                <div className="flex items-center">
+                  <Icons.FileSpreadsheet size={18} className="mr-2 text-emerald-200" />
+                  <h3 className="font-bold text-base">{t.sheetModalTitle}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSheetModal(false)}
+                  className="text-emerald-200 hover:text-white p-1 rounded-lg"
+                >
+                  <Icons.X size={20} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                <div
+                  className={`rounded-xl p-3.5 border flex items-center justify-between ${
+                    isSheetConfigured
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : "bg-red-50 border-red-200 text-red-800"
+                  }`}
+                >
+                  <div className="flex items-center text-sm font-bold">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full mr-2 ${
+                        isSheetConfigured ? "bg-emerald-500 animate-pulse" : "bg-red-500"
+                      }`}
+                    />
+                    {isSheetConfigured ? t.sheetConnected : t.syncOfflineBadge}
+                  </div>
+                  <Icons.Wifi size={18} />
+                </div>
+
+                {/* คู่มือเชื่อมต่อทีละขั้นตอน */}
+                <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-3.5 text-xs text-emerald-950 space-y-1.5 leading-relaxed">
+                  <p className="font-bold text-emerald-900">{t.setupStepsTitle}</p>
+                  <p>{t.setupStep1}</p>
+                  <p>{t.setupStep2}</p>
+                  <p>{t.setupStep3}</p>
+                  <p>{t.setupStep4}</p>
+                  <p>{t.setupStep5}</p>
+                </div>
+
+                {/* กล่องโค้ด Google Apps Script พร้อมปุ่มคัดลอก 1 คลิก */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-bold text-gray-700">
+                      Google Apps Script (Code.gs)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(GOOGLE_APPS_SCRIPT_CODE, "script")}
+                      className="inline-flex items-center px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors"
+                    >
+                      {copiedScript ? (
+                        <>
+                          <Icons.Check size={14} className="mr-1" /> {t.copiedBtn}
+                        </>
+                      ) : (
+                        <>
+                          <Icons.Copy size={14} className="mr-1" /> {t.copyScriptBtn}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="bg-gray-900 text-emerald-300 text-[11px] font-mono p-3 rounded-xl overflow-x-auto max-h-44 leading-relaxed">
+                    {GOOGLE_APPS_SCRIPT_CODE}
+                  </pre>
+                </div>
+
+                {/* ลิงก์เว็บสำหรับแชร์ */}
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    {t.shareLinkLabel}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={currentUrl}
+                      className="flex-1 bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-xs text-gray-600 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(currentUrl, "link")}
+                      className="inline-flex items-center px-3 py-2 bg-gray-800 hover:bg-gray-900 text-white text-xs font-semibold rounded-xl whitespace-nowrap"
+                    >
+                      {copiedLink ? (
+                        <>
+                          <Icons.Check size={14} className="mr-1" /> {t.copiedBtn}
+                        </>
+                      ) : (
+                        <>
+                          <Icons.Copy size={14} className="mr-1" /> {t.copyBtn}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // หน้าหลังบ้านสำหรับนิติบุคคล / ช่าง
+      const renderAdmin = () => {
+        const doneCount = records.filter(isRecordCompleted).length;
+        const pendingCount = records.length - doneCount;
+
+        const filteredRecords = records.filter((r) => {
+          const matchesSearch = (r.house || "")
+            .toLowerCase()
+            .includes(searchQuery.toLowerCase());
+          if (!matchesSearch) return false;
+          if (statusFilter === "pending") return !isRecordCompleted(r);
+          if (statusFilter === "done") return isRecordCompleted(r);
+          return true;
+        });
+
+        return (
+          <div className="max-w-5xl mx-auto bg-white rounded-2xl shadow-xl overflow-hidden border border-blue-100">
+            <div className="bg-gray-800 p-5 flex flex-wrap gap-3 items-center justify-between">
+              <div className="flex items-center text-white">
+                <Icons.ShieldCheck className="mr-2 text-emerald-400 flex-shrink-0" />
+                <h2 className="text-base sm:text-lg font-bold">{t.adminTitle}</h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSheetModal(true)}
+                  className="text-emerald-200 hover:text-white flex items-center text-xs sm:text-sm bg-emerald-800/80 hover:bg-emerald-700 px-3 py-1.5 rounded-lg border border-emerald-600/50"
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full mr-2 ${
+                      isSheetConfigured ? "bg-emerald-400 animate-pulse" : "bg-red-400"
+                    }`}
+                  />
+                  <Icons.FileSpreadsheet size={15} className="mr-1.5" /> {t.sheetBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={openTelegramModal}
+                  className="text-sky-200 hover:text-white flex items-center text-xs sm:text-sm bg-sky-800/80 hover:bg-sky-700 px-3 py-1.5 rounded-lg border border-sky-600/50"
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full mr-2 ${
+                      telegramConfig.enabled ? "bg-emerald-400" : "bg-gray-400"
+                    }`}
+                  />
+                  <Icons.Settings size={15} className="mr-1.5" /> {t.tgBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  className="text-gray-300 hover:text-red-400 flex items-center text-xs sm:text-sm bg-gray-700 px-3 py-1.5 rounded-lg"
+                >
+                  <Icons.LogOut size={16} className="mr-1.5" /> {t.logoutBtn}
+                </button>
+              </div>
+            </div>
+
+            {/* แถบสถานะการซิงค์ Google Sheets */}
+            <div className="bg-emerald-50/70 border-b border-emerald-100 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center text-emerald-900 font-medium">
+                <Icons.Wifi
+                  size={14}
+                  className={`mr-1.5 ${isSheetConfigured ? "text-emerald-600" : "text-red-500"}`}
+                />
+                <span>{isSheetConfigured ? t.syncLiveBadge : t.syncOfflineBadge}</span>
+                {lastSyncedAt && (
+                  <span className="text-emerald-700 ml-2">
+                    ({t.lastSyncedLabel} {lastSyncedAt})
+                  </span>
+                )}
+              </div>
+              {isSheetConfigured && (
+                <button
+                  type="button"
+                  onClick={() => fetchAdminRecords(false)}
+                  disabled={isLoadingRecords}
+                  className="inline-flex items-center px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg font-semibold transition-colors disabled:opacity-50"
+                >
+                  <Icons.RefreshCw
+                    size={12}
+                    className={`mr-1.5 ${isLoadingRecords ? "animate-spin" : ""}`}
+                  />
+                  {t.refreshBtn}
+                </button>
+              )}
+            </div>
+
+            <div className="p-4 sm:p-6">
+              {syncError && (
+                <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-xl flex items-start text-xs sm:text-sm border border-red-200">
+                  <Icons.AlertCircle size={17} className="mr-2 mt-0.5 flex-shrink-0" />
+                  <span>{syncError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-3 sm:gap-4 mb-6">
+                <div className="bg-blue-50 p-3.5 sm:p-4 rounded-xl border border-blue-100">
+                  <p className="text-xs sm:text-sm text-blue-600 font-medium mb-1">{t.statTotal}</p>
+                  <h3 className="text-2xl sm:text-3xl font-bold text-blue-800">
+                    {records.length}{" "}
+                    <span className="text-xs sm:text-sm font-normal text-blue-600">{t.unitHouse}</span>
+                  </h3>
+                </div>
+                <div className="bg-amber-50 p-3.5 sm:p-4 rounded-xl border border-amber-100">
+                  <p className="text-xs sm:text-sm text-amber-700 font-medium mb-1">{t.statPending}</p>
+                  <h3 className="text-2xl sm:text-3xl font-bold text-amber-800">
+                    {pendingCount}{" "}
+                    <span className="text-xs sm:text-sm font-normal text-amber-700">{t.unitHouse}</span>
+                  </h3>
+                </div>
+                <div className="bg-emerald-50 p-3.5 sm:p-4 rounded-xl border border-emerald-100">
+                  <p className="text-xs sm:text-sm text-emerald-700 font-medium mb-1">{t.statDone}</p>
+                  <h3 className="text-2xl sm:text-3xl font-bold text-emerald-800">
+                    {doneCount}{" "}
+                    <span className="text-xs sm:text-sm font-normal text-emerald-700">{t.unitHouse}</span>
+                  </h3>
+                </div>
+              </div>
+
+              <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-3 mb-4">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base sm:text-lg font-bold text-gray-800 flex items-center mr-2">
+                    <Icons.List size={20} className="mr-1.5 text-gray-500" /> {t.listTitle}
+                  </h3>
+                  <div className="inline-flex bg-gray-100 p-1 rounded-lg text-xs">
+                    {["all", "pending", "done"].map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setStatusFilter(f)}
+                        className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                          statusFilter === f
+                            ? f === "pending"
+                              ? "bg-white text-amber-700 shadow-sm"
+                              : f === "done"
+                              ? "bg-white text-emerald-700 shadow-sm"
+                              : "bg-white text-gray-800 shadow-sm"
+                            : "text-gray-500 hover:text-gray-800"
+                        }`}
+                      >
+                        {f === "all" ? t.filterAll : f === "pending" ? t.filterPending : t.filterDone}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 w-full md:w-auto">
+                  <div className="relative flex-1 md:flex-none">
+                    <Icons.Search
+                      size={16}
+                      className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"
+                    />
+                    <input
+                      type="text"
+                      placeholder={t.searchPlaceholder}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full md:w-64 pl-9 pr-4 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleExportExcel(filteredRecords)}
+                    disabled={filteredRecords.length === 0}
+                    className="inline-flex items-center justify-center px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Icons.Download size={15} className="mr-1.5" />
+                    {t.exportExcelBtn}
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                <table className="min-w-full divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">
+                        {t.colHouse}
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">
+                        {t.colRequest}
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">
+                        {t.colTechStatus}
+                      </th>
+                      <th className="px-4 py-3 text-right text-xs font-semibold text-gray-500 uppercase">
+                        {t.colAction}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-200">
+                    {isLoadingRecords && records.length === 0 ? (
+                      <tr>
+                        <td colSpan="4" className="px-6 py-8 text-center text-gray-500 text-sm">
+                          {t.loadingData}
+                        </td>
+                      </tr>
+                    ) : filteredRecords.length > 0 ? (
+                      filteredRecords.map((record) => (
+                        <tr key={record.id} className="hover:bg-gray-50/80 align-top">
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <div className="text-sm font-bold text-gray-900">{record.house}</div>
+                            <div className="text-xs text-gray-500 mt-0.5 flex items-center">
+                              <Icons.Phone size={11} className="mr-1" /> {record.phone}
+                            </div>
+                            <div className="text-[11px] text-gray-400 mt-0.5 flex items-center">
+                              <Icons.Clock size={11} className="mr-1" /> {record.timestamp}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-col gap-1.5 items-start">
+                              {record.waterRequest !== "none" && (
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                    record.waterRequest === "off"
+                                      ? "bg-red-50 text-red-700 border-red-200"
+                                      : "bg-sky-50 text-sky-700 border-sky-200"
+                                  }`}
+                                >
+                                  <Icons.Droplet size={12} className="mr-1" />
+                                  {t.waterShort}:{" "}
+                                  {record.waterRequest === "off" ? t.reqTagOff : t.reqTagOn}
+                                </span>
+                              )}
+                              {record.electricRequest !== "none" && (
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                    record.electricRequest === "off"
+                                      ? "bg-red-50 text-red-700 border-red-200"
+                                      : "bg-amber-50 text-amber-700 border-amber-200"
+                                  }`}
+                                >
+                                  <Icons.Zap size={12} className="mr-1" />
+                                  {t.electricShort}:{" "}
+                                  {record.electricRequest === "off" ? t.reqTagOff : t.reqTagOn}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-col gap-1.5 items-start">
+                              {renderTechBadge(
+                                "water",
+                                record.waterRequest,
+                                record.waterActionStatus,
+                                record.waterUpdatedAt,
+                                record.waterTechName
+                              )}
+                              {renderTechBadge(
+                                "electric",
+                                record.electricRequest,
+                                record.electricActionStatus,
+                                record.electricUpdatedAt,
+                                record.electricTechName
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap text-right">
+                            <button
+                              type="button"
+                              onClick={() => openUpdateModal(record)}
+                              className="inline-flex items-center px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm"
+                            >
+                              <Icons.Wrench size={13} className="mr-1.5" />
+                              {t.updateBtn}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan="4" className="px-6 py-8 text-center text-gray-500 text-sm">
+                          {t.noData}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      return (
+        <div className="min-h-screen bg-[#f0f7ff] py-6 sm:py-10 px-4 font-sans">
+          <div className="max-w-5xl mx-auto">
+            {renderLanguageToggle()}
+            {currentView === "form" && renderForm()}
+            {currentView === "success" && renderSuccess()}
+            {currentView === "adminLogin" && renderAdminLogin()}
+            {currentView === "admin" && renderAdmin()}
+            {renderUpdateModal()}
+            {renderTelegramModal()}
+            {renderSheetModal()}
+
+            <div className="text-center mt-8 text-gray-400 text-xs sm:text-sm">
+              &copy; {new Date().getFullYear()} {t.footerText}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
