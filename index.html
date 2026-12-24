@@ -210,6 +210,36 @@
       "      return jsonResponse({ ok: true });",
       "    }",
       "",
+      "    if (action === 'editRecord') {",
+      "      const originalId = body.originalId;",
+      "      const rec = body.record;",
+      "      const rows = reqSheet.getDataRange().getValues();",
+      "      for (let i = 1; i < rows.length; i++) {",
+      "        if (String(rows[i][0]) === String(originalId)) {",
+      "          const rowIndex = i + 1;",
+      "          const rowData = REQUEST_HEADERS.map(function(k) {",
+      "            const v = rec[k] !== undefined ? rec[k] : '';",
+      "            return (k === 'house' || k === 'phone') ? \"'\" + String(v) : v;",
+      "          });",
+      "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
+      "          return jsonResponse({ ok: true });",
+      "        }",
+      "      }",
+      "      return jsonResponse({ ok: false, error: 'Record not found' });",
+      "    }",
+      "",
+      "    if (action === 'deleteRecord') {",
+      "      const id = body.id;",
+      "      const rows = reqSheet.getDataRange().getValues();",
+      "      for (let i = 1; i < rows.length; i++) {",
+      "        if (String(rows[i][0]) === String(id)) {",
+      "          reqSheet.deleteRow(i + 1);",
+      "          return jsonResponse({ ok: true });",
+      "        }",
+      "      }",
+      "      return jsonResponse({ ok: false, error: 'Record not found' });",
+      "    }",
+      "",
       "    return jsonResponse({ ok: false, error: 'Unknown action' });",
       "  } catch (err) {",
       "    return jsonResponse({ ok: false, error: err.message });",
@@ -419,6 +449,20 @@
           <polyline points="1 20 1 14 7 14" />
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
         </Icon>
+      ),
+      Edit: (p) => (
+        <Icon {...p}>
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+        </Icon>
+      ),
+      Trash2: (p) => (
+        <Icon {...p}>
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          <line x1="10" y1="11" x2="10" y2="17" />
+          <line x1="14" y1="11" x2="14" y2="17" />
+        </Icon>
       )
     };
 
@@ -534,7 +578,17 @@
         setupStep2: "2. ลบโค้ดเดิมออก กดปุ่ม 'คัดลอกโค้ด Code.gs' ด้านล่างแล้วนำไปวาง กดบันทึก",
         setupStep3: "3. กด ทำให้ใช้งานได้ (Deploy) > รายการใหม่ > เลือกประเภท 'เว็บแอป (Web app)'",
         setupStep4: "4. ตั้งค่า ผู้ที่มีสิทธิ์เข้าถึง = 'ทุกคน (Anyone)' แล้วกด Deploy เพื่อรับ Web App URL",
-        setupStep5: "5. นำ URL ที่ลงท้ายด้วย /exec ไปวางที่ตัวแปร GOOGLE_SCRIPT_URL ในไฟล์ index.html แล้วอัปโหลดขึ้น GitHub"
+        setupStep5: "5. นำ URL ที่ลงท้ายด้วย /exec ไปวางที่ตัวแปร GOOGLE_SCRIPT_URL ในไฟล์ index.html แล้วอัปโหลดขึ้น GitHub",
+        editBtn: "แก้ไข",
+        deleteBtn: "ลบ",
+        editModalTitle: "แก้ไขข้อมูลรายการ",
+        saveEditBtn: "บันทึกการแก้ไข",
+        savingEditBtn: "กำลังบันทึก...",
+        deleteModalTitle: "ยืนยันการลบรายการ",
+        deleteModalDesc: "คุณต้องการลบรายการของบ้านเลขที่",
+        deleteModalWarn: "ข้อมูลนี้จะถูกลบออกจาก Google Sheets ถาวรและไม่สามารถกู้คืนได้",
+        confirmDeleteBtn: "ยืนยันลบรายการ",
+        deletingBtn: "กำลังลบ..."
       },
       en: {
         appTitle: "Water & Electricity Meter Request",
@@ -644,7 +698,17 @@
         setupStep2: "2. Replace existing code with 'Code.gs' copied below and save.",
         setupStep3: "3. Click Deploy > New deployment > Select type 'Web app'.",
         setupStep4: "4. Set Who has access = 'Anyone', deploy, and copy the Web App URL.",
-        setupStep5: "5. Paste the /exec URL into GOOGLE_SCRIPT_URL in index.html and upload to GitHub."
+        setupStep5: "5. Paste the /exec URL into GOOGLE_SCRIPT_URL in index.html and upload to GitHub.",
+        editBtn: "Edit",
+        deleteBtn: "Delete",
+        editModalTitle: "Edit Request Details",
+        saveEditBtn: "Save Changes",
+        savingEditBtn: "Saving...",
+        deleteModalTitle: "Confirm Delete",
+        deleteModalDesc: "Are you sure you want to delete the record for house",
+        deleteModalWarn: "This record will be permanently removed from Google Sheets.",
+        confirmDeleteBtn: "Delete Permanently",
+        deletingBtn: "Deleting..."
       }
     };
 
@@ -811,6 +875,20 @@
       const [showSheetModal, setShowSheetModal] = useState(false);
       const [copiedScript, setCopiedScript] = useState(false);
       const [copiedLink, setCopiedLink] = useState(false);
+
+      // หน้าต่างแก้ไขข้อมูลรายการ (Edit Details)
+      const [editDetailsRecord, setEditDetailsRecord] = useState(null);
+      const [editSubNo, setEditSubNo] = useState("");
+      const [editPhone, setEditPhone] = useState("");
+      const [editWaterReq, setEditWaterReq] = useState("none");
+      const [editElectricReq, setEditElectricReq] = useState("none");
+      const [editDetailsError, setEditDetailsError] = useState("");
+      const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+      // หน้าต่างยืนยันการลบรายการ (Delete Confirmation)
+      const [deletingRecord, setDeletingRecord] = useState(null);
+      const [isDeleting, setIsDeleting] = useState(false);
+      const [deleteError, setDeleteError] = useState("");
 
       // โหลดเฉพาะการตั้งค่า Telegram เมื่อเปิดหน้าลูกบ้าน (ไม่ดึงข้อมูลลูกบ้านคนอื่นเพื่อความเป็นส่วนตัว)
       useEffect(() => {
@@ -1070,6 +1148,136 @@
         }
       };
 
+      // เปิดหน้าต่างแก้ไขข้อมูลรายการ (บ้านเลขที่, เบอร์โทร, คำขอมิเตอร์น้ำ-ไฟ)
+      const openEditDetailsModal = (record) => {
+        setEditDetailsRecord(record);
+        setEditSubNo(String(record.subNo || record.house.replace("62/", "")));
+        setEditPhone(record.phone || "");
+        setEditWaterReq(record.waterRequest || "none");
+        setEditElectricReq(record.electricRequest || "none");
+        setEditDetailsError("");
+      };
+
+      // บันทึกการแก้ไขข้อมูลรายการลง Google Sheets
+      const handleSaveEditDetails = async (e) => {
+        e.preventDefault();
+        if (!editDetailsRecord) return;
+        setEditDetailsError("");
+
+        const trimmedSubNo = editSubNo.trim();
+        const subNo = Number(trimmedSubNo);
+
+        if (!trimmedSubNo || !Number.isInteger(subNo) || subNo < 1 || subNo > 1578) {
+          setEditDetailsError(t.errHouseRange);
+          return;
+        }
+        if (subNo === 13) {
+          setEditDetailsError(t.errHouse13);
+          return;
+        }
+        if (editWaterReq === "none" && editElectricReq === "none") {
+          setEditDetailsError(t.errNoMeterSelected);
+          return;
+        }
+        const cleanedPhone = editPhone.replace(/[-\s]/g, "");
+        if (!cleanedPhone || cleanedPhone.length < 9 || !/^\d+$/.test(cleanedPhone)) {
+          setEditDetailsError(t.errPhone);
+          return;
+        }
+        if (!isSheetConfigured) {
+          setEditDetailsError(t.errSheetNotReady);
+          return;
+        }
+
+        setIsSavingEdit(true);
+
+        // ปรับสถานะช่างให้สอดคล้องกับคำขอที่แก้ไข
+        let nextWaterAction = editDetailsRecord.waterActionStatus;
+        let nextWaterUpdatedAt = editDetailsRecord.waterUpdatedAt;
+        let nextWaterTech = editDetailsRecord.waterTechName;
+        if (editWaterReq === "none") {
+          nextWaterAction = "none";
+          nextWaterUpdatedAt = "";
+          nextWaterTech = "";
+        } else if (editDetailsRecord.waterRequest === "none" && editWaterReq !== "none") {
+          nextWaterAction = "pending";
+        }
+
+        let nextElectricAction = editDetailsRecord.electricActionStatus;
+        let nextElectricUpdatedAt = editDetailsRecord.electricUpdatedAt;
+        let nextElectricTech = editDetailsRecord.electricTechName;
+        if (editElectricReq === "none") {
+          nextElectricAction = "none";
+          nextElectricUpdatedAt = "";
+          nextElectricTech = "";
+        } else if (
+          editDetailsRecord.electricRequest === "none" &&
+          editElectricReq !== "none"
+        ) {
+          nextElectricAction = "pending";
+        }
+
+        const updatedRecord = {
+          ...editDetailsRecord,
+          id: `house-${subNo}`,
+          house: `62/${subNo}`,
+          subNo,
+          phone: editPhone.trim(),
+          waterRequest: editWaterReq,
+          electricRequest: editElectricReq,
+          waterActionStatus: nextWaterAction,
+          waterUpdatedAt: nextWaterUpdatedAt,
+          waterTechName: nextWaterTech,
+          electricActionStatus: nextElectricAction,
+          electricUpdatedAt: nextElectricUpdatedAt,
+          electricTechName: nextElectricTech
+        };
+
+        try {
+          const res = await callAppsScriptPost({
+            action: "editRecord",
+            originalId: editDetailsRecord.id,
+            record: updatedRecord
+          });
+          if (!res || !res.ok) throw new Error(res?.error || "Edit failed");
+
+          setIsSavingEdit(false);
+          setEditDetailsRecord(null);
+          fetchAdminRecords(true);
+        } catch (err) {
+          console.error("แก้ไขรายการไม่สำเร็จ:", err);
+          setEditDetailsError(t.errSave);
+          setIsSavingEdit(false);
+        }
+      };
+
+      // ลบรายการออกจาก Google Sheets
+      const handleConfirmDelete = async () => {
+        if (!deletingRecord) return;
+        if (!isSheetConfigured) {
+          setDeleteError(t.errSheetNotReady);
+          return;
+        }
+
+        setIsDeleting(true);
+        setDeleteError("");
+        try {
+          const res = await callAppsScriptPost({
+            action: "deleteRecord",
+            id: deletingRecord.id
+          });
+          if (!res || !res.ok) throw new Error(res?.error || "Delete failed");
+
+          setIsDeleting(false);
+          setDeletingRecord(null);
+          fetchAdminRecords(true);
+        } catch (err) {
+          console.error("ลบรายการไม่สำเร็จ:", err);
+          setDeleteError(t.errSave);
+          setIsDeleting(false);
+        }
+      };
+
       const handleAdminLogin = (e) => {
         e.preventDefault();
         if (adminPassword === ADMIN_PASSWORD) {
@@ -1088,6 +1296,8 @@
         setSearchQuery("");
         setStatusFilter("all");
         setEditingRecord(null);
+        setEditDetailsRecord(null);
+        setDeletingRecord(null);
         setShowTelegramModal(false);
         setShowSheetModal(false);
         setCurrentView("form");
@@ -1774,6 +1984,213 @@
         );
       };
 
+      // Modal แก้ไขข้อมูลรายการ (บ้านเลขที่, เบอร์โทร, คำขอมิเตอร์น้ำ-ไฟ)
+      const renderEditDetailsModal = () => {
+        if (!editDetailsRecord) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-gray-200 max-h-[90vh] flex flex-col">
+              <div className="bg-amber-600 px-5 py-4 flex items-center justify-between text-white flex-shrink-0">
+                <div className="flex items-center">
+                  <Icons.Edit size={18} className="mr-2 text-amber-100" />
+                  <h3 className="font-bold text-base">{t.editModalTitle}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditDetailsRecord(null);
+                    setEditDetailsError("");
+                  }}
+                  className="text-amber-100 hover:text-white p-1 rounded-lg"
+                >
+                  <Icons.X size={20} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEditDetails} className="p-5 space-y-4 overflow-y-auto">
+                {editDetailsError && (
+                  <div className="p-3 bg-red-50 text-red-600 rounded-xl text-xs border border-red-200 flex items-start">
+                    <Icons.AlertCircle size={15} className="mr-1.5 mt-0.5 flex-shrink-0" />
+                    <span>{editDetailsError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    {t.houseLabel}
+                  </label>
+                  <div className="flex items-stretch">
+                    <div className="bg-gray-100 border border-gray-300 rounded-l-xl px-3.5 py-2.5 text-sm font-bold text-gray-600 flex items-center select-none">
+                      62 /
+                    </div>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1578"
+                      value={editSubNo}
+                      onChange={(e) => setEditSubNo(e.target.value)}
+                      className="flex-1 border border-l-0 border-gray-300 rounded-r-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1">{t.houseHint}</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    {t.phoneLabel}
+                  </label>
+                  <input
+                    type="tel"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                  />
+                </div>
+
+                {/* คำขอมิเตอร์น้ำ */}
+                <div className="bg-sky-50/70 border border-sky-100 rounded-xl p-3">
+                  <label className="block text-xs font-bold text-sky-900 mb-2 flex items-center">
+                    <Icons.Droplets size={14} className="mr-1 text-sky-600" /> {t.waterSection}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {["off", "on", "none"].map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setEditWaterReq(opt)}
+                        className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all ${
+                          editWaterReq === opt
+                            ? opt === "off"
+                              ? "bg-red-500 border-red-500 text-white"
+                              : opt === "on"
+                              ? "bg-blue-600 border-blue-600 text-white"
+                              : "bg-gray-600 border-gray-600 text-white"
+                            : "bg-white border-gray-200 text-gray-600"
+                        }`}
+                      >
+                        {opt === "off" ? t.reqOff : opt === "on" ? t.reqOn : t.reqNone}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* คำขอมิเตอร์ไฟ */}
+                <div className="bg-amber-50/70 border border-amber-100 rounded-xl p-3">
+                  <label className="block text-xs font-bold text-amber-900 mb-2 flex items-center">
+                    <Icons.Zap size={14} className="mr-1 text-amber-500" /> {t.electricSection}
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {["off", "on", "none"].map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setEditElectricReq(opt)}
+                        className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all ${
+                          editElectricReq === opt
+                            ? opt === "off"
+                              ? "bg-red-500 border-red-500 text-white"
+                              : opt === "on"
+                              ? "bg-amber-500 border-amber-500 text-white"
+                              : "bg-gray-600 border-gray-600 text-white"
+                            : "bg-white border-gray-200 text-gray-600"
+                        }`}
+                      >
+                        {opt === "off" ? t.reqOff : opt === "on" ? t.reqOn : t.reqNone}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditDetailsRecord(null);
+                      setEditDetailsError("");
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl border border-gray-300 text-gray-600 font-semibold text-sm hover:bg-gray-50"
+                  >
+                    {t.cancelBtn}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingEdit}
+                    className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-sm disabled:opacity-60"
+                  >
+                    {isSavingEdit ? t.savingEditBtn : t.saveEditBtn}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      };
+
+      // Modal ยืนยันการลบรายการ (ไม่ใช้ confirm() ของเบราว์เซอร์)
+      const renderDeleteModal = () => {
+        if (!deletingRecord) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden border border-gray-200">
+              <div className="bg-red-600 px-5 py-4 flex items-center justify-between text-white">
+                <div className="flex items-center">
+                  <Icons.Trash2 size={18} className="mr-2 text-red-100" />
+                  <h3 className="font-bold text-base">{t.deleteModalTitle}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeletingRecord(null);
+                    setDeleteError("");
+                  }}
+                  className="text-red-100 hover:text-white p-1 rounded-lg"
+                >
+                  <Icons.X size={20} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                {deleteError && (
+                  <div className="p-3 bg-red-50 text-red-600 rounded-xl text-xs border border-red-200 flex items-start">
+                    <Icons.AlertCircle size={15} className="mr-1.5 mt-0.5 flex-shrink-0" />
+                    <span>{deleteError}</span>
+                  </div>
+                )}
+
+                <p className="text-sm text-gray-700">
+                  {t.deleteModalDesc}{" "}
+                  <span className="font-bold text-gray-900">{deletingRecord.house}</span> ?
+                </p>
+                <p className="text-xs text-red-600 bg-red-50 border border-red-100 rounded-xl p-3">
+                  {t.deleteModalWarn}
+                </p>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeletingRecord(null);
+                      setDeleteError("");
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl border border-gray-300 text-gray-600 font-semibold text-sm hover:bg-gray-50"
+                  >
+                    {t.cancelBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmDelete}
+                    disabled={isDeleting}
+                    className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm shadow-sm disabled:opacity-60"
+                  >
+                    {isDeleting ? t.deletingBtn : t.confirmDeleteBtn}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
       // Modal ตั้งค่า Telegram
       const renderTelegramModal = () => {
         if (!showTelegramModal) return null;
@@ -2285,14 +2702,36 @@
                             </div>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap text-right">
-                            <button
-                              type="button"
-                              onClick={() => openUpdateModal(record)}
-                              className="inline-flex items-center px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm"
-                            >
-                              <Icons.Wrench size={13} className="mr-1.5" />
-                              {t.updateBtn}
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openUpdateModal(record)}
+                                className="inline-flex items-center px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm"
+                              >
+                                <Icons.Wrench size={13} className="mr-1" />
+                                {t.updateBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditDetailsModal(record)}
+                                title={t.editBtn}
+                                className="inline-flex items-center px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold rounded-lg shadow-sm"
+                              >
+                                <Icons.Edit size={13} className="mr-1" />
+                                {t.editBtn}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeletingRecord(record);
+                                  setDeleteError("");
+                                }}
+                                title={t.deleteBtn}
+                                className="inline-flex items-center px-2 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg shadow-sm"
+                              >
+                                <Icons.Trash2 size={13} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -2320,6 +2759,8 @@
             {currentView === "adminLogin" && renderAdminLogin()}
             {currentView === "admin" && renderAdmin()}
             {renderUpdateModal()}
+            {renderEditDetailsModal()}
+            {renderDeleteModal()}
             {renderTelegramModal()}
             {renderSheetModal()}
 
