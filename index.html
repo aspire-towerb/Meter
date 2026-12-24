@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="th">
 <head>
@@ -80,7 +81,7 @@
       "const SHEET_SETTINGS = 'Settings';",
       "",
       "const REQUEST_HEADERS = [",
-      "  'id', 'house', 'subNo', 'waterRequest', 'electricRequest', 'phone',",
+      "  'id', 'house', 'subNo', 'waterRequest', 'electricRequest', 'closeDate', 'phone',",
       "  'timestamp', 'timestampMs',",
       "  'waterActionStatus', 'waterUpdatedAt', 'waterTechName',",
       "  'electricActionStatus', 'electricUpdatedAt', 'electricTechName'",
@@ -166,7 +167,7 @@
       "      }",
       "      const rowData = REQUEST_HEADERS.map(function(k) {",
       "        const v = rec[k] !== undefined ? rec[k] : '';",
-      "        return (k === 'house' || k === 'phone') ? \"'\" + String(v) : v;",
+      "        return (k === 'house' || k === 'phone' || k === 'closeDate') ? \"'\" + String(v) : v;",
       "      });",
       "      if (rowIndex > 0) {",
       "        reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
@@ -186,7 +187,7 @@
       "          const currentRow = rows[i];",
       "          const updatedRow = REQUEST_HEADERS.map(function(k, idx) {",
       "            if (patch.hasOwnProperty(k)) return patch[k];",
-      "            return (k === 'house' || k === 'phone') ? \"'\" + String(currentRow[idx]) : currentRow[idx];",
+      "            return (k === 'house' || k === 'phone' || k === 'closeDate') ? \"'\" + String(currentRow[idx]) : currentRow[idx];",
       "          });",
       "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([updatedRow]);",
       "          return jsonResponse({ ok: true });",
@@ -219,7 +220,7 @@
       "          const rowIndex = i + 1;",
       "          const rowData = REQUEST_HEADERS.map(function(k) {",
       "            const v = rec[k] !== undefined ? rec[k] : '';",
-      "            return (k === 'house' || k === 'phone') ? \"'\" + String(v) : v;",
+      "            return (k === 'house' || k === 'phone' || k === 'closeDate') ? \"'\" + String(v) : v;",
       "          });",
       "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
       "          return jsonResponse({ ok: true });",
@@ -463,6 +464,14 @@
           <line x1="10" y1="11" x2="10" y2="17" />
           <line x1="14" y1="11" x2="14" y2="17" />
         </Icon>
+      ),
+      Calendar: (p) => (
+        <Icon {...p}>
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+          <line x1="16" y1="2" x2="16" y2="6" />
+          <line x1="8" y1="2" x2="8" y2="6" />
+          <line x1="3" y1="10" x2="21" y2="10" />
+        </Icon>
       )
     };
 
@@ -483,6 +492,9 @@
         subOff: "(ไม่อยู่บ้าน)",
         subOn: "(กลับเข้าอยู่)",
         subNone: "(ใช้งานปกติ)",
+        closeDateLabel: "วันที่แจ้งปิดมิเตอร์",
+        closeDateShort: "วันที่แจ้งปิด",
+        errCloseDate: "กรุณาระบุวันที่แจ้งปิดมิเตอร์",
         phoneLabel: "เบอร์โทรศัพท์ติดต่อ",
         submitBtn: "บันทึกการแจ้งสถานะ",
         submittingBtn: "กำลังส่งข้อมูลไป Google Sheets...",
@@ -603,6 +615,9 @@
         subOff: "(Away)",
         subOn: "(Returned)",
         subNone: "(Normal)",
+        closeDateLabel: "Requested Turn-Off Date",
+        closeDateShort: "Turn-Off Date",
+        errCloseDate: "Please select the requested turn-off date.",
         phoneLabel: "Contact Phone Number",
         submitBtn: "Submit Request",
         submittingBtn: "Saving to Google Sheets...",
@@ -789,6 +804,19 @@
       );
     };
 
+    const formatDisplayDate = (dateStr, lang = "th") => {
+      if (!dateStr) return "";
+      const parts = String(dateStr).split("-");
+      if (parts.length !== 3) return dateStr;
+      const dateObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      if (isNaN(dateObj.getTime())) return dateStr;
+      return dateObj.toLocaleDateString(lang === "en" ? "en-GB" : "th-TH", {
+        day: "2-digit",
+        month: "short",
+        year: lang === "en" ? "numeric" : "2-digit"
+      });
+    };
+
     const normalizeRecord = (raw) => {
       const waterRequest =
         raw.waterRequest ||
@@ -798,6 +826,7 @@
         ...raw,
         house: String(raw.house || "").replace(/^'/, ""),
         phone: String(raw.phone || "").replace(/^'/, ""),
+        closeDate: String(raw.closeDate || "").replace(/^'/, ""),
         waterRequest,
         electricRequest,
         waterActionStatus:
@@ -836,6 +865,7 @@
       const [houseSubNo, setHouseSubNo] = useState("");
       const [waterRequest, setWaterRequest] = useState("off");
       const [electricRequest, setElectricRequest] = useState("none");
+      const [closeDate, setCloseDate] = useState(() => new Date().toISOString().slice(0, 10));
       const [phone, setPhone] = useState("");
       const [error, setError] = useState("");
       const [isSubmitting, setIsSubmitting] = useState(false);
@@ -882,6 +912,7 @@
       const [editPhone, setEditPhone] = useState("");
       const [editWaterReq, setEditWaterReq] = useState("none");
       const [editElectricReq, setEditElectricReq] = useState("none");
+      const [editCloseDate, setEditCloseDate] = useState("");
       const [editDetailsError, setEditDetailsError] = useState("");
       const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -964,6 +995,11 @@
           setError(t.errNoMeterSelected);
           return;
         }
+        const isClosingAny = waterRequest === "off" || electricRequest === "off";
+        if (isClosingAny && !closeDate) {
+          setError(t.errCloseDate);
+          return;
+        }
         const cleanedPhone = phone.replace(/[-\s]/g, "");
         if (!cleanedPhone || cleanedPhone.length < 9 || !/^\d+$/.test(cleanedPhone)) {
           setError(t.errPhone);
@@ -982,6 +1018,7 @@
           subNo,
           waterRequest,
           electricRequest,
+          closeDate: isClosingAny ? closeDate : "",
           phone: phone.trim(),
           timestamp: formatDateTime(now, lang),
           timestampMs: now.getTime(),
@@ -1025,6 +1062,9 @@
               `🏠 <b>บ้านเลขที่:</b> ${newRecord.house}\n` +
               `💧 <b>มิเตอร์น้ำ:</b> ${waterLabel}\n` +
               `⚡ <b>มิเตอร์ไฟ:</b> ${elecLabel}\n` +
+              (newRecord.closeDate
+                ? `📅 <b>วันที่แจ้งปิด:</b> ${formatDisplayDate(newRecord.closeDate, "th")}\n`
+                : "") +
               `📞 <b>เบอร์ติดต่อ:</b> ${newRecord.phone}\n` +
               `🕒 <b>เวลาที่แจ้ง:</b> ${newRecord.timestamp}`;
             sendTelegramMessage(telegramConfig, msg);
@@ -1036,6 +1076,7 @@
           setPhone("");
           setWaterRequest("off");
           setElectricRequest("none");
+          setCloseDate(new Date().toISOString().slice(0, 10));
         } catch (err) {
           console.error("บันทึกข้อมูลลง Google Sheets ไม่สำเร็จ:", err);
           setError(t.errSave);
@@ -1155,6 +1196,7 @@
         setEditPhone(record.phone || "");
         setEditWaterReq(record.waterRequest || "none");
         setEditElectricReq(record.electricRequest || "none");
+        setEditCloseDate(record.closeDate || "");
         setEditDetailsError("");
       };
 
@@ -1177,6 +1219,11 @@
         }
         if (editWaterReq === "none" && editElectricReq === "none") {
           setEditDetailsError(t.errNoMeterSelected);
+          return;
+        }
+        const isEditClosingAny = editWaterReq === "off" || editElectricReq === "off";
+        if (isEditClosingAny && !editCloseDate) {
+          setEditDetailsError(t.errCloseDate);
           return;
         }
         const cleanedPhone = editPhone.replace(/[-\s]/g, "");
@@ -1225,6 +1272,7 @@
           phone: editPhone.trim(),
           waterRequest: editWaterReq,
           electricRequest: editElectricReq,
+          closeDate: isEditClosingAny ? editCloseDate : "",
           waterActionStatus: nextWaterAction,
           waterUpdatedAt: nextWaterUpdatedAt,
           waterTechName: nextWaterTech,
@@ -1418,6 +1466,7 @@
             ? [
                 "บ้านเลขที่",
                 "เบอร์โทรศัพท์",
+                "วันที่แจ้งปิด",
                 "เวลาที่ลูกบ้านแจ้ง",
                 "คำขอมิเตอร์น้ำ",
                 "สถานะช่าง (น้ำ)",
@@ -1431,6 +1480,7 @@
             : [
                 "House No.",
                 "Phone Number",
+                "Turn-Off Date",
                 "Requested At",
                 "Water Request",
                 "Water Status",
@@ -1445,6 +1495,7 @@
         const rows = recordsToExport.map((rec) => [
           escapeCsv(rec.house, true),
           escapeCsv(rec.phone, true),
+          escapeCsv(rec.closeDate ? formatDisplayDate(rec.closeDate, lang) : "-", true),
           escapeCsv(rec.timestamp),
           escapeCsv(mapReqLabel(rec.waterRequest)),
           escapeCsv(mapActionLabel(rec.waterActionStatus)),
@@ -1612,60 +1663,19 @@
                 </div>
               </div>
 
-              <div className="bg-amber-50/60 p-4 rounded-xl border border-amber-100">
-                <label className="block text-sm font-semibold text-amber-900 mb-2.5 flex items-center">
-                  <Icons.Zap size={17} className="mr-1.5 text-amber-500" /> {t.electricSection}
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setElectricRequest("off")}
-                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
-                      electricRequest === "off"
-                        ? "border-red-500 bg-red-50 text-red-700 shadow-sm"
-                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
-                    }`}
-                  >
-                    <Icons.ZapOff
-                      size={20}
-                      className={`mb-1 ${electricRequest === "off" ? "text-red-500" : "text-gray-400"}`}
-                    />
-                    <span className="font-semibold text-xs sm:text-sm">{t.reqOff}</span>
-                    <span className="text-[11px] opacity-80">{t.subOff}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setElectricRequest("on")}
-                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
-                      electricRequest === "on"
-                        ? "border-amber-500 bg-amber-50 text-amber-700 shadow-sm"
-                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
-                    }`}
-                  >
-                    <Icons.Zap
-                      size={20}
-                      className={`mb-1 ${electricRequest === "on" ? "text-amber-500" : "text-gray-400"}`}
-                    />
-                    <span className="font-semibold text-xs sm:text-sm">{t.reqOn}</span>
-                    <span className="text-[11px] opacity-80">{t.subOn}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setElectricRequest("none")}
-                    className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center transition-all ${
-                      electricRequest === "none"
-                        ? "border-gray-500 bg-gray-100 text-gray-800 shadow-sm"
-                        : "border-gray-200 bg-white text-gray-400 hover:border-gray-300"
-                    }`}
-                  >
-                    <span className="text-base font-bold mb-1 leading-none">—</span>
-                    <span className="font-semibold text-xs sm:text-sm">{t.reqNone}</span>
-                    <span className="text-[11px] opacity-80">{t.subNone}</span>
-                  </button>
+              {(waterRequest === "off" || electricRequest === "off") && (
+                <div className="bg-red-50/50 p-4 rounded-xl border border-red-100">
+                  <label className="block text-sm font-semibold text-red-900 mb-1.5 flex items-center">
+                    <Icons.Calendar size={16} className="mr-1.5 text-red-500" /> {t.closeDateLabel}
+                  </label>
+                  <input
+                    type="date"
+                    value={closeDate}
+                    onChange={(e) => setCloseDate(e.target.value)}
+                    className="w-full bg-white border border-red-200 rounded-xl px-4 py-3 text-sm sm:text-base focus:ring-2 focus:ring-red-400 focus:border-red-400 outline-none"
+                  />
                 </div>
-              </div>
+              )}
 
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1.5 flex items-center">
@@ -2074,32 +2084,19 @@
                   </div>
                 </div>
 
-                {/* คำขอมิเตอร์ไฟ */}
-                <div className="bg-amber-50/70 border border-amber-100 rounded-xl p-3">
-                  <label className="block text-xs font-bold text-amber-900 mb-2 flex items-center">
-                    <Icons.Zap size={14} className="mr-1 text-amber-500" /> {t.electricSection}
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {["off", "on", "none"].map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => setEditElectricReq(opt)}
-                        className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-all ${
-                          editElectricReq === opt
-                            ? opt === "off"
-                              ? "bg-red-500 border-red-500 text-white"
-                              : opt === "on"
-                              ? "bg-amber-500 border-amber-500 text-white"
-                              : "bg-gray-600 border-gray-600 text-white"
-                            : "bg-white border-gray-200 text-gray-600"
-                        }`}
-                      >
-                        {opt === "off" ? t.reqOff : opt === "on" ? t.reqOn : t.reqNone}
-                      </button>
-                    ))}
+                {(editWaterReq === "off" || editElectricReq === "off") && (
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center">
+                      <Icons.Calendar size={14} className="mr-1 text-red-500" /> {t.closeDateLabel}
+                    </label>
+                    <input
+                      type="date"
+                      value={editCloseDate}
+                      onChange={(e) => setEditCloseDate(e.target.value)}
+                      className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
                   </div>
-                </div>
+                )}
 
                 <div className="flex gap-2 pt-2">
                   <button
@@ -2681,6 +2678,12 @@
                                   {record.electricRequest === "off" ? t.reqTagOff : t.reqTagOn}
                                 </span>
                               )}
+                              {record.closeDate && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                  <Icons.Calendar size={11} className="mr-1" />
+                                  {t.closeDateShort}: {formatDisplayDate(record.closeDate, lang)}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-3.5">
@@ -2777,3 +2780,4 @@
   </script>
 </body>
 </html>
+```
