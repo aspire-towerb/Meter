@@ -46,214 +46,218 @@
     const { useState, useEffect, useRef, useCallback } = React;
 
     // =========================================================================
-    // 1. ตั้งค่าลิงก์ GOOGLE APPS SCRIPT (วาง Web App URL ที่นี่)
+    // 1. ตั้งค่าการเชื่อมต่อ Google Apps Script และรหัสผ่านแอดมิน
     // =========================================================================
-    // วิธีนำลิงก์มาใส่:
-    // 1) สร้าง Google Sheets ใหม่ -> เมนู ส่วนขยาย (Extensions) -> Apps Script
-    // 2) เข้าหน้าแอดมิน (รหัส admin62) -> กดปุ่ม "ตั้งค่า Google Sheets" -> คัดลอกโค้ด Code.gs ไปวาง
-    // 3) กด ทำให้ใช้งานได้ (Deploy) -> การทำให้ใช้งานได้รายการใหม่ -> เว็บแอป (Web app)
-    //    - ดำเนินการในฐานะ: ฉัน (Me)
-    //    - ผู้ที่มีสิทธิ์เข้าถึง: ทุกคน (Anyone)
-    // 4) นำ URL ที่ลงท้ายด้วย /exec มาวางในเครื่องหมายคำพูดด้านล่างนี้ แล้วอัปโหลดขึ้น GitHub
-    const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbz_OGrHjrq2cmJP_w8WxOzkPWBLeu_jJRP_9WbQD15fU_1j0aiLgEtWpOATmsSj0Klj/exec";
-
-    // รหัสผ่านสำหรับเข้าสู่ระบบนิติบุคคล / ช่าง
+    const GOOGLE_SCRIPT_URL =
+      "https://script.google.com/macros/s/AKfycbz_OGrHjrq2cmJP_w8WxOzkPWBLeu_jJRP_9WbQD15fU_1j0aiLgEtWpOATmsSj0Klj/exec";
+    const isSheetConfigured = Boolean(
+      GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL.trim().startsWith("http")
+    );
     const ADMIN_PASSWORD = "admin62";
-
-    // ความถี่ในการซิงค์ข้อมูลอัตโนมัติในหน้าหลังบ้าน (มิลลิวินาที: 10000 = ทุก 10 วินาที)
     const AUTO_SYNC_INTERVAL_MS = 10000;
 
-    const isSheetConfigured =
-      typeof GOOGLE_SCRIPT_URL === "string" &&
-      GOOGLE_SCRIPT_URL.trim().startsWith("https://script.google.com/");
+    // =========================================================================
+    // 2. โค้ด Google Apps Script (Code.gs) สำหรับกดคัดลอกในหน้าตั้งค่า
+    // =========================================================================
+    const GOOGLE_APPS_SCRIPT_CODE = `const SHEET_REQUESTS = 'Requests';
+const SHEET_SETTINGS = 'Settings';
+const REQUEST_HEADERS = [
+  'id', 'house', 'subNo', 'waterRequest', 'electricRequest',
+  'closeDate', 'requestedTime', 'phone', 'timestamp', 'timestampMs',
+  'waterActionStatus', 'waterUpdatedAt', 'waterTechName',
+  'electricActionStatus', 'electricUpdatedAt', 'electricTechName'
+];
+const TEXT_ONLY_COLUMNS = ['house', 'phone', 'closeDate', 'requestedTime'];
+
+function getOrCreateSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let reqSheet = ss.getSheetByName(SHEET_REQUESTS);
+  if (!reqSheet) {
+    reqSheet = ss.insertSheet(SHEET_REQUESTS);
+    reqSheet.appendRow(REQUEST_HEADERS);
+    reqSheet.getRange(1, 1, 1, REQUEST_HEADERS.length).setFontWeight('bold');
+    reqSheet.setFrozenRows(1);
+  } else {
+    syncRequestHeaders(reqSheet);
+  }
+  let setSheet = ss.getSheetByName(SHEET_SETTINGS);
+  if (!setSheet) {
+    setSheet = ss.insertSheet(SHEET_SETTINGS);
+    setSheet.appendRow(['key', 'value']);
+    setSheet.getRange(1, 1, 1, 2).setFontWeight('bold');
+    setSheet.setFrozenRows(1);
+  }
+  return { reqSheet: reqSheet, setSheet: setSheet };
+}
+
+function syncRequestHeaders(reqSheet) {
+  const lastCol = reqSheet.getLastColumn();
+  if (lastCol === 0) {
+    reqSheet.appendRow(REQUEST_HEADERS);
+    reqSheet.getRange(1, 1, 1, REQUEST_HEADERS.length).setFontWeight('bold');
+    reqSheet.setFrozenRows(1);
+    return;
+  }
+  for (let i = 0; i < REQUEST_HEADERS.length; i++) {
+    const expectedHeader = REQUEST_HEADERS[i];
+    const currentLastCol = reqSheet.getLastColumn();
+    const currentHeaders = reqSheet.getRange(1, 1, 1, currentLastCol).getValues()[0].map(function (h) {
+      return String(h).trim();
+    });
+    if (currentHeaders.indexOf(expectedHeader) === -1) {
+      const targetCol = i + 1;
+      if (targetCol <= currentLastCol) reqSheet.insertColumnBefore(targetCol);
+      reqSheet.getRange(1, targetCol).setValue(expectedHeader).setFontWeight('bold');
+    }
+  }
+}
+
+function formatCellValue(key, value) {
+  const val = value !== undefined && value !== null ? value : '';
+  if (TEXT_ONLY_COLUMNS.indexOf(key) !== -1) {
+    const strVal = String(val).replace(/^'/, '');
+    return strVal !== '' ? "'" + strVal : '';
+  }
+  return val;
+}
+
+function jsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function readTelegramSetting(setSheet) {
+  const values = setSheet.getDataRange().getValues();
+  for (let i = 1; i < values.length; i++) {
+    if (values[i][0] === 'telegram' && values[i][1]) {
+      try { return JSON.parse(values[i][1]); } catch (e) {}
+    }
+  }
+  return { enabled: false, botToken: '', chatId: '', notifyOnNewRequest: true, notifyOnTechUpdate: true };
+}
+
+function doGet(e) {
+  try {
+    const action = e && e.parameter && e.parameter.action ? e.parameter.action : 'getAll';
+    const sheets = getOrCreateSheets();
+    const telegram = readTelegramSetting(sheets.setSheet);
+    if (action === 'getSettings') return jsonResponse({ ok: true, telegram: telegram });
+    const rows = sheets.reqSheet.getDataRange().getValues();
+    const records = [];
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row[0]) continue;
+      const rec = {};
+      for (let c = 0; c < REQUEST_HEADERS.length; c++) {
+        rec[REQUEST_HEADERS[c]] = row[c] !== undefined ? row[c] : '';
+      }
+      rec.subNo = Number(rec.subNo) || 0;
+      rec.timestampMs = Number(rec.timestampMs) || 0;
+      records.push(rec);
+    }
+    records.sort(function (a, b) { return (b.timestampMs || 0) - (a.timestampMs || 0); });
+    return jsonResponse({ ok: true, records: records, telegram: telegram });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message });
+  }
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    if (!e || !e.postData || !e.postData.contents) return jsonResponse({ ok: false, error: 'Missing request body' });
+    const body = JSON.parse(e.postData.contents);
+    const action = body.action;
+    const sheets = getOrCreateSheets();
+    const reqSheet = sheets.reqSheet;
+    const setSheet = sheets.setSheet;
+
+    if (action === 'submitRequest') {
+      const rec = body.record || {};
+      const rows = reqSheet.getDataRange().getValues();
+      let rowIndex = -1;
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === String(rec.id)) { rowIndex = i + 1; break; }
+      }
+      const rowData = REQUEST_HEADERS.map(function (k) { return formatCellValue(k, rec[k]); });
+      if (rowIndex > 0) reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);
+      else reqSheet.appendRow(rowData);
+      return jsonResponse({ ok: true });
+    }
+
+    if (action === 'updateTechStatus') {
+      const id = body.id;
+      const patch = body.patch || {};
+      const rows = reqSheet.getDataRange().getValues();
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === String(id)) {
+          const rowIndex = i + 1;
+          const currentRow = rows[i];
+          const updatedRow = REQUEST_HEADERS.map(function (k, idx) {
+            return Object.prototype.hasOwnProperty.call(patch, k)
+              ? formatCellValue(k, patch[k])
+              : formatCellValue(k, currentRow[idx]);
+          });
+          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([updatedRow]);
+          return jsonResponse({ ok: true });
+        }
+      }
+      return jsonResponse({ ok: false, error: 'Record not found' });
+    }
+
+    if (action === 'editRecord') {
+      const originalId = body.originalId;
+      const rec = body.record || {};
+      const rows = reqSheet.getDataRange().getValues();
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === String(originalId)) {
+          const rowIndex = i + 1;
+          const rowData = REQUEST_HEADERS.map(function (k) { return formatCellValue(k, rec[k]); });
+          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);
+          return jsonResponse({ ok: true });
+        }
+      }
+      return jsonResponse({ ok: false, error: 'Record not found' });
+    }
+
+    if (action === 'deleteRecord') {
+      const id = body.id;
+      const rows = reqSheet.getDataRange().getValues();
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === String(id)) {
+          reqSheet.deleteRow(i + 1);
+          return jsonResponse({ ok: true });
+        }
+      }
+      return jsonResponse({ ok: false, error: 'Record not found' });
+    }
+
+    if (action === 'saveTelegram') {
+      const configStr = JSON.stringify(body.config || {});
+      const rows = setSheet.getDataRange().getValues();
+      let rowIndex = -1;
+      for (let i = 1; i < rows.length; i++) {
+        if (rows[i][0] === 'telegram') { rowIndex = i + 1; break; }
+      }
+      if (rowIndex > 0) setSheet.getRange(rowIndex, 2).setValue(configStr);
+      else setSheet.appendRow(['telegram', configStr]);
+      return jsonResponse({ ok: true });
+    }
+
+    return jsonResponse({ ok: false, error: 'Unknown action' });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message });
+  } finally {
+    lock.releaseLock();
+  }
+}`;
 
     // =========================================================================
-    // 2. โค้ด GOOGLE APPS SCRIPT (Code.gs) สำหรับกดคัดลอกไปวางใน Google Sheets
+    // 3. ชุดไอคอน SVG (Icons) สำหรับใช้งานแบบไฟล์เดียวไม่ต้องพึ่งไลบรารีภายนอก
     // =========================================================================
-    const GOOGLE_APPS_SCRIPT_CODE = [
-      "// =====================================================================",
-      "// โค้ดหลังบ้าน Google Apps Script (วางใน Extensions > Apps Script)",
-      "// รองรับ: บันทึกคำขอลูกบ้าน, ช่างอัปเดตสถานะพร้อมกันหลายเครื่อง, ตั้งค่า Telegram",
-      "// =====================================================================",
-      "",
-      "const SHEET_REQUESTS = 'Requests';",
-      "const SHEET_SETTINGS = 'Settings';",
-      "",
-      "const REQUEST_HEADERS = [",
-      "  'id', 'house', 'subNo', 'waterRequest', 'electricRequest', 'closeDate', 'requestedTime', 'phone',",
-      "  'timestamp', 'timestampMs',",
-      "  'waterActionStatus', 'waterUpdatedAt', 'waterTechName',",
-      "  'electricActionStatus', 'electricUpdatedAt', 'electricTechName'",
-      "];",
-      "",
-      "function getOrCreateSheets() {",
-      "  const ss = SpreadsheetApp.getActiveSpreadsheet();",
-      "  let reqSheet = ss.getSheetByName(SHEET_REQUESTS);",
-      "  if (!reqSheet) {",
-      "    reqSheet = ss.insertSheet(SHEET_REQUESTS);",
-      "    reqSheet.appendRow(REQUEST_HEADERS);",
-      "    reqSheet.getRange(1, 1, 1, REQUEST_HEADERS.length).setFontWeight('bold');",
-      "    reqSheet.setFrozenRows(1);",
-      "  }",
-      "  let setSheet = ss.getSheetByName(SHEET_SETTINGS);",
-      "  if (!setSheet) {",
-      "    setSheet = ss.insertSheet(SHEET_SETTINGS);",
-      "    setSheet.appendRow(['key', 'value']);",
-      "    setSheet.getRange(1, 1, 1, 2).setFontWeight('bold');",
-      "  }",
-      "  return { reqSheet, setSheet };",
-      "}",
-      "",
-      "function jsonResponse(obj) {",
-      "  return ContentService.createTextOutput(JSON.stringify(obj))",
-      "    .setMimeType(ContentService.MimeType.JSON);",
-      "}",
-      "",
-      "function readTelegramSetting(setSheet) {",
-      "  const values = setSheet.getDataRange().getValues();",
-      "  for (let i = 1; i < values.length; i++) {",
-      "    if (values[i][0] === 'telegram' && values[i][1]) {",
-      "      try { return JSON.parse(values[i][1]); } catch (e) {}",
-      "    }",
-      "  }",
-      "  return { enabled: false, botToken: '', chatId: '', notifyOnNewRequest: true, notifyOnTechUpdate: true };",
-      "}",
-      "",
-      "function doGet(e) {",
-      "  try {",
-      "    const action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'getAll';",
-      "    const { reqSheet, setSheet } = getOrCreateSheets();",
-      "    const telegram = readTelegramSetting(setSheet);",
-      "",
-      "    if (action === 'getSettings') {",
-      "      return jsonResponse({ ok: true, telegram: telegram });",
-      "    }",
-      "",
-      "    const rows = reqSheet.getDataRange().getValues();",
-      "    const records = [];",
-      "    for (let i = 1; i < rows.length; i++) {",
-      "      const row = rows[i];",
-      "      if (!row[0]) continue;",
-      "      const rec = {};",
-      "      for (let c = 0; c < REQUEST_HEADERS.length; c++) {",
-      "        rec[REQUEST_HEADERS[c]] = row[c] !== undefined ? row[c] : '';",
-      "      }",
-      "      rec.subNo = Number(rec.subNo) || 0;",
-      "      rec.timestampMs = Number(rec.timestampMs) || 0;",
-      "      records.push(rec);",
-      "    }",
-      "    records.sort(function(a, b) { return (b.timestampMs || 0) - (a.timestampMs || 0); });",
-      "    return jsonResponse({ ok: true, records: records, telegram: telegram });",
-      "  } catch (err) {",
-      "    return jsonResponse({ ok: false, error: err.message });",
-      "  }",
-      "}",
-      "",
-      "function doPost(e) {",
-      "  const lock = LockService.getScriptLock();",
-      "  lock.waitLock(15000);",
-      "  try {",
-      "    const body = JSON.parse(e.postData.contents);",
-      "    const action = body.action;",
-      "    const { reqSheet, setSheet } = getOrCreateSheets();",
-      "",
-      "    if (action === 'submitRequest') {",
-      "      const rec = body.record;",
-      "      const rows = reqSheet.getDataRange().getValues();",
-      "      let rowIndex = -1;",
-      "      for (let i = 1; i < rows.length; i++) {",
-      "        if (String(rows[i][0]) === String(rec.id)) { rowIndex = i + 1; break; }",
-      "      }",
-      "      const rowData = REQUEST_HEADERS.map(function(k) {",
-      "        const v = rec[k] !== undefined ? rec[k] : '';",
-      "        return (k === 'house' || k === 'phone' || k === 'closeDate' || k === 'requestedTime') ? \"'\" + String(v) : v;",
-      "      });",
-      "      if (rowIndex > 0) {",
-      "        reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
-      "      } else {",
-      "        reqSheet.appendRow(rowData);",
-      "      }",
-      "      return jsonResponse({ ok: true });",
-      "    }",
-      "",
-      "    if (action === 'updateTechStatus') {",
-      "      const id = body.id;",
-      "      const patch = body.patch || {};",
-      "      const rows = reqSheet.getDataRange().getValues();",
-      "      for (let i = 1; i < rows.length; i++) {",
-      "        if (String(rows[i][0]) === String(id)) {",
-      "          const rowIndex = i + 1;",
-      "          const currentRow = rows[i];",
-      "          const updatedRow = REQUEST_HEADERS.map(function(k, idx) {",
-      "            if (patch.hasOwnProperty(k)) return patch[k];",
-      "            return (k === 'house' || k === 'phone' || k === 'closeDate' || k === 'requestedTime') ? \"'\" + String(currentRow[idx]) : currentRow[idx];",
-      "          });",
-      "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([updatedRow]);",
-      "          return jsonResponse({ ok: true });",
-      "        }",
-      "      }",
-      "      return jsonResponse({ ok: false, error: 'Record not found' });",
-      "    }",
-      "",
-      "    if (action === 'saveTelegram') {",
-      "      const configStr = JSON.stringify(body.config || {});",
-      "      const rows = setSheet.getDataRange().getValues();",
-      "      let rowIndex = -1;",
-      "      for (let i = 1; i < rows.length; i++) {",
-      "        if (rows[i][0] === 'telegram') { rowIndex = i + 1; break; }",
-      "      }",
-      "      if (rowIndex > 0) {",
-      "        setSheet.getRange(rowIndex, 2).setValue(configStr);",
-      "      } else {",
-      "        setSheet.appendRow(['telegram', configStr]);",
-      "      }",
-      "      return jsonResponse({ ok: true });",
-      "    }",
-      "",
-      "    if (action === 'editRecord') {",
-      "      const originalId = body.originalId;",
-      "      const rec = body.record;",
-      "      const rows = reqSheet.getDataRange().getValues();",
-      "      for (let i = 1; i < rows.length; i++) {",
-      "        if (String(rows[i][0]) === String(originalId)) {",
-      "          const rowIndex = i + 1;",
-      "          const rowData = REQUEST_HEADERS.map(function(k) {",
-      "            const v = rec[k] !== undefined ? rec[k] : '';",
-      "            return (k === 'house' || k === 'phone' || k === 'closeDate' || k === 'requestedTime') ? \"'\" + String(v) : v;",
-      "          });",
-      "          reqSheet.getRange(rowIndex, 1, 1, REQUEST_HEADERS.length).setValues([rowData]);",
-      "          return jsonResponse({ ok: true });",
-      "        }",
-      "      }",
-      "      return jsonResponse({ ok: false, error: 'Record not found' });",
-      "    }",
-      "",
-      "    if (action === 'deleteRecord') {",
-      "      const id = body.id;",
-      "      const rows = reqSheet.getDataRange().getValues();",
-      "      for (let i = 1; i < rows.length; i++) {",
-      "        if (String(rows[i][0]) === String(id)) {",
-      "          reqSheet.deleteRow(i + 1);",
-      "          return jsonResponse({ ok: true });",
-      "        }",
-      "      }",
-      "      return jsonResponse({ ok: false, error: 'Record not found' });",
-      "    }",
-      "",
-      "    return jsonResponse({ ok: false, error: 'Unknown action' });",
-      "  } catch (err) {",
-      "    return jsonResponse({ ok: false, error: err.message });",
-      "  } finally {",
-      "    lock.releaseLock();",
-      "  }",
-      "}"
-    ].join("\n");
-
-    // =========================================================================
-    // 3. ชุดไอคอน SVG ภายในไฟล์ (ไม่ต้องติดตั้งไลบรารีเพิ่ม)
-    // =========================================================================
-    const Icon = ({ size = 18, className = "", children }) => (
+    const createIcon = (paths) => ({ size = 20, className = "" }) => (
       <svg
+        xmlns="http://www.w3.org/2000/svg"
         width={size}
         height={size}
         viewBox="0 0 24 24"
@@ -264,220 +268,331 @@
         strokeLinejoin="round"
         className={className}
       >
-        {children}
+        {paths}
       </svg>
     );
 
     const Icons = {
-      Droplet: (p) => (
-        <Icon {...p}>
-          <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
-        </Icon>
+      Globe: createIcon(
+        <>
+          <circle cx="12" cy="12" r="10" />
+          <line x1="2" y1="12" x2="22" y2="12" />
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+        </>
       ),
-      Droplets: (p) => (
-        <Icon {...p}>
-          <path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z" />
-          <path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97" />
-        </Icon>
-      ),
-      Zap: (p) => (
-        <Icon {...p}>
-          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-        </Icon>
-      ),
-      ZapOff: (p) => (
-        <Icon {...p}>
+      Zap: createIcon(<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />),
+      ZapOff: createIcon(
+        <>
           <polyline points="12.41 6.75 13 2 10.57 4.92" />
           <polyline points="18.57 12.91 21 10 15.66 10" />
           <polyline points="8 8 3 14 12 14 11 22 16 16" />
-          <line x1="1" y1="1" x2="23" y2="23" />
-        </Icon>
+          <line x1="2" y1="2" x2="22" y2="22" />
+        </>
       ),
-      Home: (p) => (
-        <Icon {...p}>
-          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          <polyline points="9 22 9 12 15 12 15 22" />
-        </Icon>
+      Droplet: createIcon(
+        <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
       ),
-      AlertCircle: (p) => (
-        <Icon {...p}>
+      Droplets: createIcon(
+        <>
+          <path d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z" />
+          <path d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97" />
+        </>
+      ),
+      AlertCircle: createIcon(
+        <>
           <circle cx="12" cy="12" r="10" />
           <line x1="12" y1="8" x2="12" y2="12" />
           <line x1="12" y1="16" x2="12.01" y2="16" />
-        </Icon>
+        </>
       ),
-      CheckCircle2: (p) => (
-        <Icon {...p}>
+      Home: createIcon(
+        <>
+          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          <polyline points="9 22 9 12 15 12 15 22" />
+        </>
+      ),
+      Calendar: createIcon(
+        <>
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+          <line x1="16" y1="2" x2="16" y2="6" />
+          <line x1="8" y1="2" x2="8" y2="6" />
+          <line x1="3" y1="10" x2="21" y2="10" />
+        </>
+      ),
+      Clock: createIcon(
+        <>
           <circle cx="12" cy="12" r="10" />
-          <path d="m9 12 2 2 4-4" />
-        </Icon>
+          <polyline points="12 6 12 12 16 14" />
+        </>
       ),
-      ShieldCheck: (p) => (
-        <Icon {...p}>
+      Phone: createIcon(
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      ),
+      ShieldCheck: createIcon(
+        <>
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          <path d="m9 12 2 2 4-4" />
-        </Icon>
+          <polyline points="9 12 11 14 15 10" />
+        </>
       ),
-      List: (p) => (
-        <Icon {...p}>
+      Lock: createIcon(
+        <>
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </>
+      ),
+      ArrowLeft: createIcon(
+        <>
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </>
+      ),
+      CheckCircle2: createIcon(
+        <>
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="9 12 11 14 15 10" />
+        </>
+      ),
+      UserCheck: createIcon(
+        <>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+          <circle cx="8.5" cy="7" r="4" />
+          <polyline points="17 11 19 13 23 9" />
+        </>
+      ),
+      Wrench: createIcon(
+        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+      ),
+      X: createIcon(
+        <>
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </>
+      ),
+      Edit: createIcon(
+        <>
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+        </>
+      ),
+      Trash2: createIcon(
+        <>
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          <line x1="10" y1="11" x2="10" y2="17" />
+          <line x1="14" y1="11" x2="14" y2="17" />
+        </>
+      ),
+      Bell: createIcon(
+        <>
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </>
+      ),
+      Send: createIcon(
+        <>
+          <line x1="22" y1="2" x2="11" y2="13" />
+          <polygon points="22 2 15 22 11 13 2 9 22 2" />
+        </>
+      ),
+      FileSpreadsheet: createIcon(
+        <>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="16" y2="17" />
+          <line x1="10" y1="9" x2="10" y2="21" />
+        </>
+      ),
+      Wifi: createIcon(
+        <>
+          <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+          <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+          <line x1="12" y1="20" x2="12.01" y2="20" />
+        </>
+      ),
+      Check: createIcon(<polyline points="20 6 9 17 4 12" />),
+      Copy: createIcon(
+        <>
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </>
+      ),
+      Settings: createIcon(
+        <>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </>
+      ),
+      LogOut: createIcon(
+        <>
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" y1="12" x2="9" y2="12" />
+        </>
+      ),
+      RefreshCw: createIcon(
+        <>
+          <polyline points="23 4 23 10 17 10" />
+          <polyline points="1 20 1 14 7 14" />
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+        </>
+      ),
+      List: createIcon(
+        <>
           <line x1="8" y1="6" x2="21" y2="6" />
           <line x1="8" y1="12" x2="21" y2="12" />
           <line x1="8" y1="18" x2="21" y2="18" />
           <line x1="3" y1="6" x2="3.01" y2="6" />
           <line x1="3" y1="12" x2="3.01" y2="12" />
           <line x1="3" y1="18" x2="3.01" y2="18" />
-        </Icon>
+        </>
       ),
-      Phone: (p) => (
-        <Icon {...p}>
-          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
-        </Icon>
-      ),
-      Clock: (p) => (
-        <Icon {...p}>
-          <circle cx="12" cy="12" r="10" />
-          <polyline points="12 6 12 12 16 14" />
-        </Icon>
-      ),
-      ArrowLeft: (p) => (
-        <Icon {...p}>
-          <line x1="19" y1="12" x2="5" y2="12" />
-          <polyline points="12 19 5 12 12 5" />
-        </Icon>
-      ),
-      Search: (p) => (
-        <Icon {...p}>
+      Search: createIcon(
+        <>
           <circle cx="11" cy="11" r="8" />
           <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </Icon>
+        </>
       ),
-      Lock: (p) => (
-        <Icon {...p}>
-          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-        </Icon>
-      ),
-      LogOut: (p) => (
-        <Icon {...p}>
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-          <polyline points="16 17 21 12 16 7" />
-          <line x1="21" y1="12" x2="9" y2="12" />
-        </Icon>
-      ),
-      Globe: (p) => (
-        <Icon {...p}>
-          <circle cx="12" cy="12" r="10" />
-          <line x1="2" y1="12" x2="22" y2="12" />
-          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-        </Icon>
-      ),
-      Wrench: (p) => (
-        <Icon {...p}>
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-        </Icon>
-      ),
-      X: (p) => (
-        <Icon {...p}>
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </Icon>
-      ),
-      UserCheck: (p) => (
-        <Icon {...p}>
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <polyline points="17 11 19 13 23 9" />
-        </Icon>
-      ),
-      Bell: (p) => (
-        <Icon {...p}>
-          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-        </Icon>
-      ),
-      Send: (p) => (
-        <Icon {...p}>
-          <line x1="22" y1="2" x2="11" y2="13" />
-          <polygon points="22 2 15 22 11 13 2 9 22 2" />
-        </Icon>
-      ),
-      Settings: (p) => (
-        <Icon {...p}>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </Icon>
-      ),
-      Download: (p) => (
-        <Icon {...p}>
+      Download: createIcon(
+        <>
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />
           <line x1="12" y1="15" x2="12" y2="3" />
-        </Icon>
-      ),
-      Wifi: (p) => (
-        <Icon {...p}>
-          <path d="M5 12.55a11 11 0 0 1 14.08 0" />
-          <path d="M1.42 9a16 16 0 0 1 21.16 0" />
-          <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-          <line x1="12" y1="20" x2="12.01" y2="20" />
-        </Icon>
-      ),
-      FileSpreadsheet: (p) => (
-        <Icon {...p}>
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <path d="M8 13h2" />
-          <path d="M8 17h2" />
-          <path d="M14 13h2" />
-          <path d="M14 17h2" />
-        </Icon>
-      ),
-      Copy: (p) => (
-        <Icon {...p}>
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-        </Icon>
-      ),
-      Check: (p) => (
-        <Icon {...p}>
-          <polyline points="20 6 9 17 4 12" />
-        </Icon>
-      ),
-      RefreshCw: (p) => (
-        <Icon {...p}>
-          <polyline points="23 4 23 10 17 10" />
-          <polyline points="1 20 1 14 7 14" />
-          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-        </Icon>
-      ),
-      Edit: (p) => (
-        <Icon {...p}>
-          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-        </Icon>
-      ),
-      Trash2: (p) => (
-        <Icon {...p}>
-          <polyline points="3 6 5 6 21 6" />
-          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-          <line x1="10" y1="11" x2="10" y2="17" />
-          <line x1="14" y1="11" x2="14" y2="17" />
-        </Icon>
-      ),
-      Calendar: (p) => (
-        <Icon {...p}>
-          <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-          <line x1="16" y1="2" x2="16" y2="6" />
-          <line x1="8" y1="2" x2="8" y2="6" />
-          <line x1="3" y1="10" x2="21" y2="10" />
-        </Icon>
+        </>
       )
     };
 
     // =========================================================================
-    // 4. ชุดข้อความ 2 ภาษา (TH / EN)
+    // 4. ชุดข้อความ 2 ภาษา (TH/EN แสดงพร้อมกัน, TH, EN)
     // =========================================================================
     const TRANSLATIONS = {
+      th_en: {
+        appTitle: "แจ้งเปิด-ปิด มิเตอร์น้ำ / มิเตอร์ไฟ",
+        appSubtitle: "Water & Electricity Meter Request • ช่วงเทศกาลวันหยุด (Holiday Season)",
+        houseLabel: "บ้านเลขที่ของคุณ / House Number",
+        houseHint: "* รองรับ 62/1 - 62/1578 (ไม่มี 62/13) | Valid: 62/1 - 62/1578 (No 62/13)",
+        waterSection: "มิเตอร์น้ำ / Water Meter",
+        electricSection: "มิเตอร์ไฟ / Electricity Meter",
+        reqNone: "ไม่แจ้ง / None",
+        reqOff: "ขอปิด / Turn OFF",
+        reqOn: "ขอเปิด / Turn ON",
+        subOff: "(ไม่อยู่บ้าน / Away)",
+        subOn: "(กลับเข้าอยู่ / Return)",
+        subNone: "(ปกติ / Normal)",
+        closeDateLabel: "วันที่แจ้งปิดมิเตอร์ / Turn-Off Date",
+        closeDateShort: "วันที่แจ้งปิด / Date",
+        errCloseDate: "กรุณาระบุวันที่แจ้งปิดมิเตอร์ / Please select the turn-off date.",
+        requestedTimeLabel: "เวลาที่ต้องการเปิด-ปิด / Preferred Time",
+        requestedTimeShort: "เวลาที่ต้องการ / Time",
+        errRequestedTime: "กรุณาระบุเวลาที่ต้องการเปิด-ปิด / Please select your preferred time.",
+        phoneLabel: "เบอร์โทรศัพท์ติดต่อ / Contact Phone Number",
+        submitBtn: "บันทึกการแจ้งสถานะ / Submit Request",
+        submittingBtn: "กำลังบันทึก... / Saving...",
+        sheetConnected: "เชื่อมต่อ Google Sheets แล้ว / Online Connected",
+        sheetNotConfigured: "ยังไม่ใส่ลิงก์ Apps Script / URL Not Configured",
+        errSheetNotReady:
+          "ไม่สามารถบันทึกได้ เนื่องจากยังไม่ได้ใส่ GOOGLE_SCRIPT_URL ในไฟล์ index.html / GOOGLE_SCRIPT_URL is not configured.",
+        adminLink: "นิติบุคคล / Admin",
+        errHouseRange: "กรุณาระบุบ้านเลขที่ 62/1 - 62/1578 / Please enter house no. 62/1 - 62/1578.",
+        errHouse13: "ไม่มีบ้านเลขที่ 62/13 ในระบบ / House 62/13 does not exist.",
+        errNoMeterSelected: "กรุณาเลือกมิเตอร์น้ำหรือไฟอย่างน้อย 1 รายการ / Please select at least one meter.",
+        errPhone: "กรุณาระบุเบอร์โทรศัพท์ให้ถูกต้อง (อย่างน้อย 9 หลัก) / Please enter a valid phone number.",
+        errSave: "เชื่อมต่อ Google Sheets ไม่สำเร็จ / Failed to connect to Google Sheets.",
+        successTitle: "บันทึกข้อมูลสำเร็จ! / Request Submitted!",
+        successDesc1: "ข้อมูลถูกบันทึกลงในระบบเรียบร้อยแล้ว / Your request has been saved.",
+        successDesc2: "เจ้าหน้าที่จะดำเนินการและอัปเดตเวลาให้ทราบครับ / Our technician will process it shortly.",
+        successBtn: "แจ้งรายการอื่นเพิ่มเติม / Submit Another Request",
+        loginTitle: "เข้าสู่ระบบนิติบุคคล / Admin Login",
+        loginSubtitle: "ยืนยันตัวตนเพื่อจัดการและอัปเดตสถานะมิเตอร์ / Sign in to manage meter requests",
+        passwordLabel: "รหัสผ่าน / Password",
+        passwordPlaceholder: "ใส่รหัสผ่าน / Enter password (e.g. admin62)",
+        loginBtn: "เข้าสู่ระบบ / Sign In",
+        loginErr: "รหัสผ่านไม่ถูกต้อง / Incorrect password.",
+        backToForm: "กลับหน้าแบบฟอร์ม / Back to Form",
+        adminTitle: "ระบบจัดการมิเตอร์น้ำ-ไฟ / Meter Management",
+        logoutBtn: "ออกจากระบบ / Sign Out",
+        statTotal: "แจ้งทั้งหมด / Total",
+        statPending: "รอดำเนินการ / Pending",
+        statDone: "ดำเนินการแล้ว / Done",
+        unitHouse: "หลัง / units",
+        listTitle: "รายการแจ้งเปิด-ปิดมิเตอร์ / Requests",
+        searchPlaceholder: "ค้นหาบ้านเลขที่ / Search house no...",
+        filterAll: "ทั้งหมด / All",
+        filterPending: "รอดำเนินการ / Pending",
+        filterDone: "เสร็จแล้ว / Done",
+        colHouse: "บ้านเลขที่ / House & Phone",
+        colRequest: "รายการที่แจ้ง / Request",
+        colTechStatus: "สถานะช่าง / Tech Status",
+        colAction: "จัดการ / Action",
+        updateBtn: "อัปเดต / Update",
+        noData: "ไม่พบข้อมูล / No records found",
+        loadingData: "กำลังซิงค์ข้อมูล... / Syncing...",
+        waterShort: "น้ำ / Water",
+        electricShort: "ไฟ / Elec",
+        reqTagOff: "ขอปิด / OFF",
+        reqTagOn: "ขอเปิด / ON",
+        statusPending: "รอดำเนินการ / Pending",
+        statusDoneOff: "ปิดแล้ว / OFF",
+        statusDoneOn: "เปิดแล้ว / ON",
+        byTech: "โดย / By",
+        modalTitle: "อัปเดตสถานะ (ช่าง) / Technician Update",
+        techNameLabel: "ชื่อช่างผู้ดำเนินการ / Technician Name",
+        techNamePlaceholder: "ระบุชื่อช่าง / e.g. Somchai",
+        errTechName: "กรุณาระบุชื่อช่าง / Please enter technician name.",
+        actualStatusLabel: "ผลการดำเนินการจริง / Actual Status:",
+        saveUpdateBtn: "บันทึกพร้อมเวลาปัจจุบัน / Save Update",
+        savingUpdateBtn: "กำลังบันทึก... / Saving...",
+        cancelBtn: "ยกเลิก / Cancel",
+        footerText: "ระบบดูแลลูกบ้านช่วงเทศกาลวันหยุด / Holiday Village Care System",
+        tgBtn: "Telegram",
+        tgModalTitle: "ตั้งค่า Telegram / Telegram Settings",
+        tgEnableLabel: "เปิดแจ้งเตือน Telegram / Enable Telegram",
+        tgBotTokenLabel: "Telegram Bot Token",
+        tgBotTokenPlaceholder: "เช่น 123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        tgBotTokenHint: "สร้างบอทจาก @BotFather / Get token from @BotFather",
+        tgChatIdLabel: "Chat ID",
+        tgChatIdPlaceholder: "เช่น -1001234567890",
+        tgChatIdHint: "ดึงจาก @userinfobot / Get ID from @userinfobot",
+        tgEventsLabel: "เหตุการณ์แจ้งเตือน / Triggers:",
+        tgNotifyNew: "แจ้งเตือนเมื่อมีคำขอใหม่ / Notify on new request",
+        tgNotifyTech: "แจ้งเตือนเมื่อช่างอัปเดต / Notify on technician update",
+        tgTestBtn: "ทดสอบส่ง / Send Test",
+        tgTestingBtn: "กำลังทดสอบ... / Testing...",
+        tgSaveBtn: "บันทึก / Save",
+        tgSavingBtn: "กำลังบันทึก... / Saving...",
+        tgErrMissing: "กรุณากรอก Bot Token และ Chat ID / Enter Bot Token and Chat ID.",
+        tgTestSuccess: "ส่งข้อความทดสอบสำเร็จ! / Test message sent!",
+        tgTestFail: "ส่งไม่สำเร็จ / Failed to send test message.",
+        tgSaveSuccess: "บันทึกการตั้งค่าแล้ว / Settings saved.",
+        exportExcelBtn: "Export Excel",
+        sheetBtn: "Google Sheets",
+        sheetModalTitle: "ตั้งค่า Google Sheets / Google Sheets Setup",
+        syncLiveBadge: "ซิงค์อัตโนมัติทุก 10 วิ / Auto-sync 10s",
+        syncOfflineBadge: "ยังไม่เชื่อมต่อ / Not Connected",
+        lastSyncedLabel: "ซิงค์ล่าสุด / Synced:",
+        refreshBtn: "รีเฟรช / Refresh",
+        copyScriptBtn: "คัดลอก Code.gs / Copy Code.gs",
+        copiedBtn: "คัดลอกแล้ว / Copied!",
+        shareLinkLabel: "ลิงก์สำหรับแชร์ / Share Link",
+        copyBtn: "คัดลอก / Copy",
+        setupStepsTitle: "ขั้นตอนเชื่อมต่อ Google Sheets / Setup Steps:",
+        setupStep1: "1. เปิด Google Sheets > ส่วนขยาย (Extensions) > Apps Script",
+        setupStep2: "2. คัดลอกโค้ด Code.gs ด้านล่างไปวางแล้วบันทึก",
+        setupStep3: "3. กด Deploy > New deployment > เลือก Web app",
+        setupStep4: "4. ตั้งค่า Who has access = Anyone แล้วกด Deploy",
+        setupStep5: "5. นำ URL (/exec) มาวางใน GOOGLE_SCRIPT_URL ของไฟล์ index.html",
+        editBtn: "แก้ไข / Edit",
+        deleteBtn: "ลบ / Delete",
+        editModalTitle: "แก้ไขรายการ / Edit Request",
+        saveEditBtn: "บันทึกการแก้ไข / Save Changes",
+        savingEditBtn: "กำลังบันทึก... / Saving...",
+        deleteModalTitle: "ยืนยันการลบ / Confirm Delete",
+        deleteModalDesc: "ต้องการลบรายการของบ้านเลขที่ / Delete record for house",
+        deleteModalWarn: "ข้อมูลจะถูกลบถาวรจาก Google Sheets / Permanently deleted from Google Sheets.",
+        confirmDeleteBtn: "ยืนยันลบ / Delete",
+        deletingBtn: "กำลังลบ... / Deleting..."
+      },
       th: {
         appTitle: "แจ้งเปิด-ปิด มิเตอร์น้ำ / มิเตอร์ไฟ",
         appSubtitle: "ช่วงเทศกาลวันหยุด (ป้องกันน้ำรั่วและไฟฟ้าลัดวงจร)",
@@ -862,7 +977,7 @@
     // 5. แอปพลิเคชันหลัก (React Component)
     // =========================================================================
     const App = () => {
-      const [lang, setLang] = useState("th");
+      const [lang, setLang] = useState("th_en");
       const t = TRANSLATIONS[lang];
 
       const [currentView, setCurrentView] = useState("form");
@@ -1470,14 +1585,14 @@
       const handleExportExcel = (recordsToExport) => {
         if (!recordsToExport || recordsToExport.length === 0) return;
         const mapReqLabel = (req) => {
-          if (req === "off") return lang === "th" ? "ขอปิดมิเตอร์" : "Turn OFF";
-          if (req === "on") return lang === "th" ? "ขอเปิดมิเตอร์" : "Turn ON";
-          return lang === "th" ? "ไม่แจ้ง" : "No Action";
+          if (req === "off") return lang !== "en" ? "ขอปิดมิเตอร์" : "Turn OFF";
+          if (req === "on") return lang !== "en" ? "ขอเปิดมิเตอร์" : "Turn ON";
+          return lang !== "en" ? "ไม่แจ้ง" : "No Action";
         };
         const mapActionLabel = (action) => {
-          if (action === "off") return lang === "th" ? "ปิดแล้ว" : "Turned OFF";
-          if (action === "on") return lang === "th" ? "เปิดแล้ว" : "Turned ON";
-          if (action === "pending") return lang === "th" ? "รอดำเนินการ" : "Pending";
+          if (action === "off") return lang !== "en" ? "ปิดแล้ว" : "Turned OFF";
+          if (action === "on") return lang !== "en" ? "เปิดแล้ว" : "Turned ON";
+          if (action === "pending") return lang !== "en" ? "รอดำเนินการ" : "Pending";
           return "-";
         };
         const escapeCsv = (val, forceText = false) => {
@@ -1485,7 +1600,7 @@
           return forceText && str ? `"=""${str}"""` : `"${str}"`;
         };
         const headers =
-          lang === "th"
+          lang !== "en"
             ? [
                 "บ้านเลขที่",
                 "เบอร์โทรศัพท์",
@@ -1521,7 +1636,7 @@
           escapeCsv(rec.house, true),
           escapeCsv(rec.phone, true),
           escapeCsv(rec.closeDate ? formatDisplayDate(rec.closeDate, lang) : "-", true),
-          escapeCsv(rec.requestedTime ? (lang === "th" ? `${rec.requestedTime} น.` : rec.requestedTime) : "-", true),
+          escapeCsv(rec.requestedTime ? (lang !== "en" ? `${rec.requestedTime} น.` : rec.requestedTime) : "-", true),
           escapeCsv(rec.timestamp),
           escapeCsv(mapReqLabel(rec.waterRequest)),
           escapeCsv(mapActionLabel(rec.waterActionStatus)),
@@ -1553,6 +1668,17 @@
         <div className="flex justify-end mb-4">
           <div className="inline-flex items-center bg-white rounded-full p-1 shadow-sm border border-blue-100">
             <Icons.Globe size={14} className="text-blue-500 ml-2 mr-1.5" />
+            <button
+              type="button"
+              onClick={() => setLang("th_en")}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                lang === "th_en"
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "text-gray-500 hover:text-gray-800"
+              }`}
+            >
+              TH/EN
+            </button>
             <button
               type="button"
               onClick={() => setLang("th")}
@@ -2824,8 +2950,26 @@
                                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
                                   <Icons.Clock size={11} className="mr-1" />
                                   {t.requestedTimeShort}: {record.requestedTime}
-                                  {lang === "th" ? " น." : ""}
+                                  {lang !== "en" ? " น." : ""}
                                 </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-col gap-1.5 items-start">
+                              {renderTechBadge(
+                                "water",
+                                record.waterRequest,
+                                record.waterActionStatus,
+                                record.waterUpdatedAt,
+                                record.waterTechName
+                              )}
+                              {renderTechBadge(
+                                "electric",
+                                record.electricRequest,
+                                record.electricActionStatus,
+                                record.electricUpdatedAt,
+                                record.electricTechName
                               )}
                             </div>
                           </td>
